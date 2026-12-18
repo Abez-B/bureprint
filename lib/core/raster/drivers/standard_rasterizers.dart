@@ -222,8 +222,9 @@ class StandardPclRasterizer implements PrinterRasterizer {
   List<int> createJobHeader(PrintSettings settings, String jobName) {
     final safeJob = jobName.replaceAll(RegExp(r'[^a-zA-Z0-9_\-\. ]'), '_');
     final copies = math.max(1, settings.copies);
+    // PCL5 ESC & l # S: 0 = Simplex, 1 = Long-Edge Binding, 2 = Short-Edge Binding.
     final duplexCode = settings.duplex
-        ? (settings.duplexMode == DuplexMode.shortEdge ? 1 : 2)
+        ? (settings.duplexMode == DuplexMode.shortEdge ? 2 : 1)
         : 0;
     final pjl = StringBuffer();
     pjl.write('\x1B%-12345X@PJL\n');

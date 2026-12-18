@@ -488,7 +488,8 @@ void main() {
         pageIndex: 0,
         totalPages: 1,
       ));
-      expect(brotherPageLong, contains('\x1B&l2S'));
+      expect(brotherPageLong, contains('@PJL SET BINDING = LONGEDGE\n'));
+      expect(brotherPageLong, contains('\x1B&l1S'));
 
       final brotherPageShort =
           String.fromCharCodes(brotherRasterizer.encodePage(
@@ -500,15 +501,18 @@ void main() {
         pageIndex: 0,
         totalPages: 1,
       ));
-      expect(brotherPageShort, contains('\x1B&l1S'));
+      expect(brotherPageShort, contains('@PJL SET BINDING = SHORTEDGE\n'));
+      expect(brotherPageShort, contains('\x1B&l2S'));
 
-      // Standard PCL
+      // Standard PCL (ESC & l # S: 1 = Long Edge, 2 = Short Edge)
       final pclLong =
           String.fromCharCodes(pclRasterizer.createJobHeader(longEdge, 'doc'));
       final pclShort =
           String.fromCharCodes(pclRasterizer.createJobHeader(shortEdge, 'doc'));
-      expect(pclLong, contains('\x1B&l2S'));
-      expect(pclShort, contains('\x1B&l1S'));
+      expect(pclLong, contains('@PJL SET BINDING = LONGEDGE\n'));
+      expect(pclLong, contains('\x1B&l1S'));
+      expect(pclShort, contains('@PJL SET BINDING = SHORTEDGE\n'));
+      expect(pclShort, contains('\x1B&l2S'));
     });
 
     test('Print Settings: paperSize and paperGeometry mapping', () {
@@ -1285,7 +1289,8 @@ void main() {
       ];
       final brotherText = latin1.decode(brotherJob, allowInvalid: true);
       expect(brotherText, contains('@PJL SET DUPLEX = ON\n'));
-      expect(brotherText, contains('\x1B&l2S'));
+      expect(brotherText, contains('@PJL SET BINDING = LONGEDGE\n'));
+      expect(brotherText, contains('\x1B&l1S'));
       // Must only enter PCL once (on Page 0), never mid-job between front and back
       expect(
         RegExp('@PJL ENTER LANGUAGE = PCL').allMatches(brotherText).length,
@@ -1296,13 +1301,13 @@ void main() {
         equals(2),
       );
 
-      // 2. Standard PCL5: Paper size (&l26A) and portrait orient (&l0O) MUST precede duplex (&l2S)
+      // 2. Standard PCL5: Paper size (&l26A) and portrait orient (&l0O) MUST precede duplex (&l1S)
       const pcl = StandardPclRasterizer();
       final pclHeader =
           latin1.decode(pcl.createJobHeader(duplexSettings, 'PclDuplex'));
       final paperIdx = pclHeader.indexOf('\x1B&l26A');
       final orientIdx = pclHeader.indexOf('\x1B&l0O');
-      final duplexIdx = pclHeader.indexOf('\x1B&l2S');
+      final duplexIdx = pclHeader.indexOf('\x1B&l1S');
       expect(paperIdx, isNonNegative);
       expect(orientIdx, greaterThan(paperIdx));
       expect(duplexIdx, greaterThan(orientIdx));

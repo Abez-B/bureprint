@@ -96,7 +96,8 @@ class BrotherPjlRasterizer implements PrinterRasterizer {
       pagePjl.write('\x1BE');
       pagePjl.write('\x1B&l${copies}X');
       if (useDuplex) {
-        final duplexCode = settings.duplexMode == DuplexMode.shortEdge ? 1 : 2;
+        // PCL5 ESC & l # S: 1 = Duplex Long-Edge Binding, 2 = Duplex Short-Edge Binding.
+        final duplexCode = settings.duplexMode == DuplexMode.shortEdge ? 2 : 1;
         pagePjl.write('\x1B&l${duplexCode}S');
       } else {
         pagePjl.write('\x1B&l0S');
