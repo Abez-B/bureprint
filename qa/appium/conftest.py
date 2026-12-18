@@ -20,7 +20,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 APPIUM_SERVER_URL = os.environ.get("APPIUM_URL", "http://127.0.0.1:4723")
 ANDROID_UDID = os.environ.get("ANDROID_UDID", "a07262ed")
-APP_PACKAGE = "com.example.bureprint"
+APP_PACKAGE = "com.abezb.bureprint"
 ARTIFACTS_DIR = Path(__file__).parent / "artifacts"
 
 

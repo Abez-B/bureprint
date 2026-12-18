@@ -1,0 +1,3 @@
+- Renamed package ID to com.abezb.bureprint for official F-Droid distribution
+- Excluded non-free .dl firmware blobs from FOSS builds while supporting GitHub Releases full builds and local .dl import
+- Disabled APK dependency metadata block and configured release signing support for reproducible FOSS builds

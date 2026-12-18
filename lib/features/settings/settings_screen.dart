@@ -153,7 +153,7 @@ class SettingsScreen extends ConsumerWidget {
                     ),
                   ),
                   title: const Text('BurePrint'),
-                  subtitle: const Text('Version 0.1.0 · Free & Open-Source'),
+                  subtitle: const Text('Version 0.2.0 · Free & Open-Source'),
                 ),
                 const Divider(height: 1),
                 const ListTile(

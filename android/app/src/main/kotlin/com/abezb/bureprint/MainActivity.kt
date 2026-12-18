@@ -1,4 +1,4 @@
-package com.example.bureprint
+package com.abezb.bureprint
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver

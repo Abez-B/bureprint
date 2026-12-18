@@ -1,4 +1,4 @@
-package com.example.bureprint
+package com.abezb.bureprint
 
 import android.content.Context
 import android.net.nsd.NsdManager
