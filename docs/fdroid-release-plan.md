@@ -36,9 +36,9 @@ RepoType: git
 Repo: https://github.com/Abez-B/bureprint.git
 
 Builds:
-  - versionName: 0.2.0
-    versionCode: 3
-    commit: v0.2.0
+  - versionName: 0.2.1
+    versionCode: 4
+    commit: v0.2.1
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
       - flutter@3.47.7
@@ -50,8 +50,8 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.2.0
-CurrentVersionCode: 3
+CurrentVersion: 0.2.1
+CurrentVersionCode: 4
 ```
 
 *(If you later want Reproducible Builds like `com.abezb.thirukuraldaily.yml` where F-Droid distributes your exact GitHub-signed APK, add `ANDROID_KEYSTORE_BASE64` + key secrets in GitHub Settings, verify bit-for-bit match with `fdroid verify`, then add `Binaries:` and `AllowedAPKSigningKeys:` to the YAML.)*

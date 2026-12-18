@@ -49,6 +49,9 @@ jobs:
             echo "No ANDROID_KEYSTORE_BASE64 secret configured; building unsigned release APKs."
           fi
 
+      - name: Install PDF tools for Linux tests
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
       - name: Verify clean FOSS build and run tests
         run: |
           flutter pub get

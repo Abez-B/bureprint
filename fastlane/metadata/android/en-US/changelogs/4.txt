@@ -1,0 +1,2 @@
+- Signed GitHub Release APKs (-full.apk and -foss.apk) with poppler-utils CI test coverage
+- Pure FOSS v0.2.1 release ready for F-Droid (com.abezb.bureprint) with separate HP .dl firmware assets
