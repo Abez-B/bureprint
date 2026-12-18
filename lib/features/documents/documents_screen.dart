@@ -1,10 +1,14 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/document/docx_converter.dart';
 import '../../core/document/file_exporter_service.dart';
 import '../../core/document/file_picker_service.dart';
+import '../../core/document/office_document_converter.dart';
 import '../../core/document/pdf_merge_service.dart';
-import '../../core/document/sample_document_service.dart';
+import '../../core/document/universal_pdf_renderer.dart';
 import '../../domain/models/imported_document.dart';
 import 'document_provider.dart';
 import 'document_thumbnail_view.dart';
@@ -77,9 +81,7 @@ class DocumentsScreen extends ConsumerWidget {
                   tooltip: 'Import',
                   icon: const Icon(Icons.add_circle_outline),
                   onSelected: (val) {
-                    if (val == 'test_page') {
-                      _loadTestPage(context, ref);
-                    } else if (val == 'images') {
+                    if (val == 'images') {
                       _pickFiles(context, ref, DocumentPickMode.images);
                     } else if (val == 'documents') {
                       _pickFiles(context, ref, DocumentPickMode.documents);
@@ -88,17 +90,6 @@ class DocumentsScreen extends ConsumerWidget {
                     }
                   },
                   itemBuilder: (ctx) => [
-                    const PopupMenuItem(
-                      value: 'test_page',
-                      child: Row(
-                        children: [
-                          Icon(Icons.print_outlined, size: 20),
-                          SizedBox(width: 10),
-                          Text('Printer Test Page'),
-                        ],
-                      ),
-                    ),
-                    const PopupMenuDivider(),
                     const PopupMenuItem(
                       value: 'images',
                       child: Row(
@@ -135,74 +126,69 @@ class DocumentsScreen extends ConsumerWidget {
             ),
       body: docState.documents.isEmpty
           ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.description_outlined,
-                    size: 64,
-                    color: isDark
-                        ? const Color(0xFF757575)
-                        : const Color(0xFF9E9E9E),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No documents yet',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 32),
-                    child: Text(
-                      'Import documents or photos to preview and print without cloud processing.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 13,
+              child: SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.description_outlined,
+                        size: 56,
                         color: isDark
-                            ? const Color(0xFF9E9E9E)
-                            : const Color(0xFF757575),
+                            ? const Color(0xFF757575)
+                            : const Color(0xFF9E9E9E),
                       ),
-                    ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'No documents yet',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Import documents or photos to preview and print without cloud processing.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isDark
+                              ? const Color(0xFF9E9E9E)
+                              : const Color(0xFF757575),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: () => _pickFiles(
+                                context, ref, DocumentPickMode.images),
+                            icon: const Icon(Icons.photo_library_outlined),
+                            label: const Text('Select Photos / Images'),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton.icon(
+                            onPressed: () => _pickFiles(
+                                context, ref, DocumentPickMode.documents),
+                            icon: const Icon(Icons.picture_as_pdf_outlined),
+                            label: const Text('Open PDF Document'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 24),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: () => _loadTestPage(context, ref),
-                          icon: const Icon(Icons.print_outlined),
-                          label:
-                              const Text('Print Test Page (Diagnostic Sheet)'),
-                        ),
-                        const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          onPressed: () =>
-                              _pickFiles(context, ref, DocumentPickMode.images),
-                          icon: const Icon(Icons.photo_library_outlined),
-                          label: const Text('Select Photos / Images'),
-                        ),
-                        const SizedBox(height: 10),
-                        OutlinedButton.icon(
-                          onPressed: () => _pickFiles(
-                              context, ref, DocumentPickMode.documents),
-                          icon: const Icon(Icons.picture_as_pdf_outlined),
-                          label: const Text('Open PDF Document'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                ),
               ),
             )
           : docState.viewMode == DocumentViewMode.grid
               ? GridView.builder(
                   padding: const EdgeInsets.all(16),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 220,
                     crossAxisSpacing: 12,
                     mainAxisSpacing: 12,
                     childAspectRatio: 0.68,
@@ -251,7 +237,7 @@ class DocumentsScreen extends ConsumerWidget {
                           }
                         },
                         child: Padding(
-                          padding: const EdgeInsets.all(8),
+                          padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -305,42 +291,63 @@ class DocumentsScreen extends ConsumerWidget {
                                 ),
                               ),
                               const SizedBox(height: 8),
-                              // Filename and Action Menu row
+                              // Full-width clean document title
+                              Semantics(
+                                label: doc.name,
+                                excludeSemantics: true,
+                                child: Text(
+                                  _formatDisplayFilename(doc.name),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                    height: 1.22,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              // Format badge + metadata + compact action menu row
                               Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  _DocumentFormatBadge(
+                                    label: _documentTypeLabel(doc),
+                                    isDark: isDark,
+                                  ),
+                                  const SizedBox(width: 6),
                                   Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          doc.name,
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 12,
-                                          ),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '${doc.formattedFileSize}${doc.pageCount != null ? " · ${doc.pageCount} p" : ""}',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: isDark
-                                                ? const Color(0xFF9E9E9E)
-                                                : const Color(0xFF757575),
-                                          ),
-                                        ),
-                                      ],
+                                    child: Text(
+                                      '${doc.formattedFileSize}${doc.pageCount != null ? " · ${doc.pageCount}p" : ""}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: isDark
+                                            ? const Color(0xFF9E9E9E)
+                                            : const Color(0xFF757575),
+                                      ),
                                     ),
                                   ),
                                   if (!isMultiSelecting)
                                     PopupMenuButton<String>(
-                                      icon:
-                                          const Icon(Icons.more_vert, size: 18),
+                                      icon: Icon(
+                                        Icons.more_vert,
+                                        size: 18,
+                                        color: isDark
+                                            ? const Color(0xFFBDBDBD)
+                                            : const Color(0xFF616161),
+                                      ),
                                       padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 28,
+                                        minHeight: 28,
+                                      ),
+                                      style: IconButton.styleFrom(
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        minimumSize: const Size(28, 28),
+                                        padding: EdgeInsets.zero,
+                                      ),
                                       onSelected: (val) {
                                         if (val == 'settings') {
                                           PrintSettingsModal.show(context, doc);
@@ -414,6 +421,8 @@ class DocumentsScreen extends ConsumerWidget {
                         ),
                       ),
                       child: ListTile(
+                        contentPadding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                        horizontalTitleGap: 12,
                         onLongPress: () {
                           ref
                               .read(documentManagerProvider.notifier)
@@ -443,84 +452,116 @@ class DocumentsScreen extends ConsumerWidget {
                               )
                             : SizedBox(
                                 width: 44,
-                                height: 44,
+                                height: 52,
                                 child: DocumentThumbnailView(
                                   document: doc,
                                   width: 44,
-                                  height: 44,
+                                  height: 52,
                                 ),
                               ),
-                        title: Text(
-                          doc.name,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        title: Semantics(
+                          label: doc.name,
+                          excludeSemantics: true,
+                          child: Text(
+                            _formatDisplayFilename(doc.name),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13.5,
+                              height: 1.25,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                        subtitle: Text(
-                          '${doc.formattedFileSize}${doc.pageCount != null ? " · ${doc.pageCount} pages" : ""}',
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              _DocumentFormatBadge(
+                                label: _documentTypeLabel(doc),
+                                isDark: isDark,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${doc.formattedFileSize}${doc.pageCount != null ? " · ${doc.pageCount} pages" : ""}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark
+                                        ? const Color(0xFF9E9E9E)
+                                        : const Color(0xFF757575),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         trailing: isMultiSelecting
                             ? null
-                            : Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: 'Print Settings',
-                                    icon: const Icon(Icons.tune_outlined,
-                                        size: 20),
-                                    onPressed: () =>
-                                        PrintSettingsModal.show(context, doc),
+                            : PopupMenuButton<String>(
+                                icon: const Icon(Icons.more_vert, size: 20),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 32,
+                                ),
+                                onSelected: (val) {
+                                  if (val == 'settings') {
+                                    PrintSettingsModal.show(context, doc);
+                                  } else if (val == 'download') {
+                                    _downloadDocument(context, doc);
+                                  } else if (val == 'remove') {
+                                    ref
+                                        .read(documentManagerProvider.notifier)
+                                        .removeDocument(doc.id);
+                                  } else if (val == 'select') {
+                                    ref
+                                        .read(documentManagerProvider.notifier)
+                                        .toggleSelection(doc.id);
+                                  }
+                                },
+                                itemBuilder: (ctx) => [
+                                  const PopupMenuItem(
+                                    value: 'settings',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.tune_outlined, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Print Settings'),
+                                      ],
+                                    ),
                                   ),
-                                  PopupMenuButton<String>(
-                                    icon: const Icon(Icons.more_vert, size: 20),
-                                    padding: EdgeInsets.zero,
-                                    onSelected: (val) {
-                                      if (val == 'download') {
-                                        _downloadDocument(context, doc);
-                                      } else if (val == 'remove') {
-                                        ref
-                                            .read(documentManagerProvider
-                                                .notifier)
-                                            .removeDocument(doc.id);
-                                      } else if (val == 'select') {
-                                        ref
-                                            .read(documentManagerProvider
-                                                .notifier)
-                                            .toggleSelection(doc.id);
-                                      }
-                                    },
-                                    itemBuilder: (ctx) => [
-                                      const PopupMenuItem(
-                                        value: 'download',
-                                        child: Row(
-                                          children: [
-                                            Icon(Icons.download_outlined,
-                                                size: 18),
-                                            SizedBox(width: 8),
-                                            Text('Save / Download PDF'),
-                                          ],
-                                        ),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'select',
-                                        child: Row(
-                                          children: [
-                                            Icon(Icons.checklist, size: 18),
-                                            SizedBox(width: 8),
-                                            Text('Select for Merge'),
-                                          ],
-                                        ),
-                                      ),
-                                      const PopupMenuItem(
-                                        value: 'remove',
-                                        child: Row(
-                                          children: [
-                                            Icon(Icons.delete_outline,
-                                                size: 18),
-                                            SizedBox(width: 8),
-                                            Text('Remove'),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
+                                  const PopupMenuItem(
+                                    value: 'download',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.download_outlined, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Save / Download PDF'),
+                                      ],
+                                    ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'select',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.checklist, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Select for Merge'),
+                                      ],
+                                    ),
+                                  ),
+                                  const PopupMenuItem(
+                                    value: 'remove',
+                                    child: Row(
+                                      children: [
+                                        Icon(Icons.delete_outline, size: 18),
+                                        SizedBox(width: 8),
+                                        Text('Remove'),
+                                      ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -529,42 +570,6 @@ class DocumentsScreen extends ConsumerWidget {
                   },
                 ),
     );
-  }
-
-  Future<void> _loadTestPage(BuildContext context, WidgetRef ref) async {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    try {
-      const service = SampleDocumentService();
-      final doc = await service.loadSampleTestPage();
-      ref.read(documentManagerProvider.notifier).addDocument(doc);
-      ref.read(documentManagerProvider.notifier).selectDocument(doc);
-
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Diagnostic test sheet loaded',
-              style: TextStyle(color: isDark ? Colors.black : Colors.white),
-            ),
-            backgroundColor: isDark ? Colors.white : Colors.black,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-        PrintSettingsModal.show(context, doc);
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Failed to load test page: $e',
-              style: TextStyle(color: isDark ? Colors.black : Colors.white),
-            ),
-            backgroundColor: isDark ? Colors.white : Colors.black,
-          ),
-        );
-      }
-    }
   }
 
   Future<void> _pickFiles(
@@ -579,19 +584,49 @@ class DocumentsScreen extends ConsumerWidget {
       final picked = await picker.pickFiles(mode: mode, allowMultiple: true);
       if (picked.isEmpty) return;
 
+      final validDocs = <ImportedDocument>[];
+      final errors = <String>[];
+
       for (final doc in picked) {
+        if (OfficeDocumentConverter.isConvertibleOfficeDocument(
+              doc.filePath,
+              doc.mimeType,
+            ) &&
+            await File(doc.filePath).exists()) {
+          try {
+            await OfficeDocumentConverter.instance
+                .convertToPdfOrThrow(doc.filePath);
+            final pageCount =
+                await UniversalPdfRenderer.instance.getPageCount(doc.filePath);
+            validDocs.add(doc.copyWith(pageCount: pageCount));
+          } on DocxConversionException catch (e) {
+            errors.add('${doc.name}: ${e.message}');
+          } catch (e) {
+            errors.add('${doc.name}: $e');
+          }
+        } else {
+          validDocs.add(doc);
+        }
+      }
+
+      for (final doc in validDocs) {
         ref.read(documentManagerProvider.notifier).addDocument(doc);
       }
 
       if (context.mounted) {
+        final message = errors.isEmpty
+            ? 'Imported ${validDocs.length} file(s) successfully'
+            : validDocs.isEmpty
+                ? 'Could not import ${errors.first}'
+                : 'Imported ${validDocs.length} file(s); failed ${errors.first}';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Imported ${picked.length} file(s) successfully',
+              message,
               style: TextStyle(color: isDark ? Colors.black : Colors.white),
             ),
             backgroundColor: isDark ? Colors.white : Colors.black,
-            duration: const Duration(seconds: 2),
+            duration: Duration(seconds: errors.isEmpty ? 2 : 4),
           ),
         );
       }
@@ -695,9 +730,10 @@ class DocumentsScreen extends ConsumerWidget {
     try {
       final savedPath = await exporter.exportDocument(doc);
       if (savedPath != null && context.mounted) {
+        final decodedName = Uri.decodeComponent(savedPath.split('/').last);
         final displayPath = savedPath.contains('/BurePrint/')
-            ? 'BurePrint/${savedPath.split('/').last}'
-            : savedPath.split('/').last;
+            ? 'BurePrint/$decodedName'
+            : decodedName;
 
         final messenger = ScaffoldMessenger.of(context);
         messenger.hideCurrentSnackBar();
@@ -754,5 +790,62 @@ class DocumentsScreen extends ConsumerWidget {
         );
       }
     }
+  }
+
+  /// Cleans underscores/hyphens with soft break points and removes the trailing
+  /// extension since the type pill already shows it cleanly below.
+  static String _formatDisplayFilename(String rawName) {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return 'Untitled Document';
+    final dotIndex = trimmed.lastIndexOf('.');
+    final stem = (dotIndex > 0 && trimmed.length - dotIndex <= 6)
+        ? trimmed.substring(0, dotIndex)
+        : trimmed;
+    return stem.replaceAll('_', '_\u200B').replaceAll('-', '-\u200B');
+  }
+
+  /// Short uppercase format label shown on each document card.
+  static String _documentTypeLabel(ImportedDocument doc) {
+    final dotIndex = doc.name.lastIndexOf('.');
+    if (dotIndex > 0 && doc.name.length - dotIndex <= 6) {
+      return doc.name.substring(dotIndex + 1).toUpperCase();
+    }
+    final mime = doc.mimeType.toLowerCase();
+    if (mime == 'application/pdf') return 'PDF';
+    if (mime.contains('wordprocessingml')) return 'DOCX';
+    if (mime.startsWith('image/')) {
+      return mime.split('/').last.toUpperCase();
+    }
+    return 'DOC';
+  }
+}
+
+class _DocumentFormatBadge extends StatelessWidget {
+  const _DocumentFormatBadge({
+    required this.label,
+    required this.isDark,
+  });
+
+  final String label;
+  final bool isDark;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFEDEDED),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: isDark ? const Color(0xFFD0D0D0) : const Color(0xFF424242),
+        ),
+      ),
+    );
   }
 }

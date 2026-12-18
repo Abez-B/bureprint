@@ -7,7 +7,7 @@ import '../../../domain/models/printer_device.dart';
 import '../printer_rasterizer.dart';
 
 /// Driver for Brother monochrome laser printers using Brother PJL & GDI delta rasterization.
-/// Compatible with: Brother HL-L2320D, HL-L2300D, HL-2240, HL-2270DW, DCP-L2520D, etc.
+/// Compatible with: Brother HL-L2320D, HL-L2321D, HL-L2300D, HL-2240, HL-2270DW, DCP-L2520D, etc.
 class BrotherPjlRasterizer implements PrinterRasterizer {
   const BrotherPjlRasterizer();
 
@@ -26,7 +26,10 @@ class BrotherPjlRasterizer implements PrinterRasterizer {
     final name = '${device.name} ${device.model ?? ''}'.toLowerCase();
     return name.contains('brother') ||
         name.contains('hl-l23') ||
-        name.contains('hl-22');
+        name.contains('hl-23') ||
+        name.contains('hl-22') ||
+        name.contains('dcp-l25') ||
+        name.contains('dcp-70');
   }
 
   @override
@@ -60,56 +63,81 @@ class BrotherPjlRasterizer implements PrinterRasterizer {
   }) {
     final output = BytesBuilder();
 
-    // 1. Page Header for each page
-    final pagePjl = StringBuffer();
-    pagePjl.write('\x1B%-12345X@PJL\n');
-    pagePjl.write('@PJL SET RAS1200MODE = FALSE\n');
-    pagePjl.write('@PJL SET RESOLUTION = 600\n');
-    pagePjl.write(
-        '@PJL SET ECONOMODE = ${settings.quality == PrintQuality.draft ? "ON" : "OFF"}\n');
-    pagePjl.write('@PJL SET SOURCETRAY = AUTO\n');
-    pagePjl.write('@PJL SET MEDIATYPE = REGULAR\n');
-    final paperName = _mapPaperSize(settings.paperSize);
-    pagePjl.write('@PJL SET PAPER = $paperName\n');
-    pagePjl.write('@PJL SET PAGEPROTECT = AUTO\n');
-    pagePjl.write(
-        '@PJL SET ORIENTATION = ${settings.landscape ? "LANDSCAPE" : "PORTRAIT"}\n');
-    pagePjl.write('@PJL ENTER LANGUAGE = PCL\n');
-    pagePjl.write('\x1BE');
-    pagePjl.write('\x1B&l${math.max(1, settings.copies)}X');
-    if (settings.duplex) {
-      final duplexCode = settings.duplexMode == DuplexMode.shortEdge ? 1 : 2;
-      pagePjl.write('\x1B&l${duplexCode}S');
+    // 1. Emit PJL/PCL session initialization ONLY on page 0.
+    // Re-emitting UEL (\x1B%-12345X), PJL, \x1BE, or \x1B&l#S between pages aborts
+    // the active duplex sheet buffer and causes blank/misordered first pages.
+    if (pageIndex == 0) {
+      final pagePjl = StringBuffer();
+      final copies = math.max(1, settings.copies);
+      final paperName = _mapPaperSize(settings.paperSize);
+      final useDuplex = settings.duplex;
+
+      pagePjl.write('@PJL SET RAS1200MODE = FALSE\n');
+      pagePjl.write('@PJL SET RESOLUTION = 600\n');
+      pagePjl.write('@PJL SET COPIES = $copies\n');
+      pagePjl.write(
+          '@PJL SET ECONOMODE = ${settings.quality == PrintQuality.draft ? "ON" : "OFF"}\n');
+      pagePjl.write('@PJL SET SOURCETRAY = AUTO\n');
+      pagePjl.write('@PJL SET MEDIATYPE = REGULAR\n');
+      pagePjl.write('@PJL SET PAPER = $paperName\n');
+      pagePjl.write('@PJL SET PAGEPROTECT = AUTO\n');
+      // DocumentRasterizerEngine already rotates landscape sheets into portrait feed orientation
+      pagePjl.write('@PJL SET ORIENTATION = PORTRAIT\n');
+      if (useDuplex) {
+        final binding = settings.duplexMode == DuplexMode.shortEdge
+            ? 'SHORTEDGE'
+            : 'LONGEDGE';
+        pagePjl.write('@PJL SET DUPLEX = ON\n');
+        pagePjl.write('@PJL SET BINDING = $binding\n');
+      } else {
+        pagePjl.write('@PJL SET DUPLEX = OFF\n');
+      }
+      pagePjl.write('@PJL ENTER LANGUAGE = PCL\n');
+      pagePjl.write('\x1BE');
+      pagePjl.write('\x1B&l${copies}X');
+      if (useDuplex) {
+        final duplexCode = settings.duplexMode == DuplexMode.shortEdge ? 1 : 2;
+        pagePjl.write('\x1B&l${duplexCode}S');
+      } else {
+        pagePjl.write('\x1B&l0S');
+      }
+      output.add(utf8.encode(pagePjl.toString()));
     }
-    output.add(utf8.encode(pagePjl.toString()));
+    final paperName = _mapPaperSize(settings.paperSize);
+
+    // Clamp raster dimensions to Brother hardware printable buffer bounds (e.g., A4 max 595 bytes x 6816 lines)
+    final maxHwBytes = _maxLineBytesForPaper(paperName);
+    final maxHwLines = _maxLinesForPaper(paperName);
+    final effectiveBpl = math.min(linesize, maxHwBytes);
+    final effectiveHeight = math.min(heightPixels, maxHwLines);
 
     // Line buffers
-    final currentLine = Uint8List(linesize);
-    final referenceLine = Uint8List(linesize);
+    final currentLine = Uint8List(effectiveBpl);
+    final referenceLine = Uint8List(effectiveBpl);
     final block = _BrotherBlock();
     const linesPerBand = 64;
 
     // Line 0: encode without reference
-    final len0 = math.min(linesize, pixelBytes.length);
+    final len0 = math.min(effectiveBpl, pixelBytes.length);
     currentLine.setRange(0, len0, pixelBytes, 0);
-    if (len0 < linesize) {
-      currentLine.fillRange(len0, linesize, 0);
+    if (len0 < effectiveBpl) {
+      currentLine.fillRange(len0, effectiveBpl, 0);
     }
     block.addLine(_encodeLineWithoutReference(currentLine));
-    referenceLine.setRange(0, linesize, currentLine);
+    referenceLine.setRange(0, effectiveBpl, currentLine);
 
     // 2. Start Brother raster stream command
     output.add(ascii.encode('\x1B*b1030m'));
 
-    for (int y = 1; y < heightPixels; y++) {
+    for (int y = 1; y < effectiveHeight; y++) {
       final lineOffset = y * linesize;
       final remaining = pixelBytes.length - lineOffset;
       if (remaining <= 0) break;
 
-      final copyLen = math.min(linesize, remaining);
+      final copyLen = math.min(effectiveBpl, remaining);
       currentLine.setRange(0, copyLen, pixelBytes, lineOffset);
-      if (copyLen < linesize) {
-        currentLine.fillRange(copyLen, linesize, 0);
+      if (copyLen < effectiveBpl) {
+        currentLine.fillRange(copyLen, effectiveBpl, 0);
       }
 
       Uint8List encoded;
@@ -125,7 +153,7 @@ class BrotherPjlRasterizer implements PrinterRasterizer {
       }
 
       block.addLine(encoded);
-      referenceLine.setRange(0, linesize, currentLine);
+      referenceLine.setRange(0, effectiveBpl, currentLine);
     }
 
     block.flush(output);
@@ -144,12 +172,36 @@ class BrotherPjlRasterizer implements PrinterRasterizer {
   }
 
   String _mapPaperSize(String paperSize) {
-    if (paperSize.contains('a4')) return 'A4';
-    if (paperSize.contains('a3')) return 'A3';
-    if (paperSize.contains('a5')) return 'A5';
-    if (paperSize.contains('legal')) return 'LEGAL';
-    if (paperSize.contains('tabloid')) return 'TABLOID';
+    final lower = paperSize.toLowerCase();
+    if (lower.contains('a4')) return 'A4';
+    if (lower.contains('a3')) return 'A3';
+    if (lower.contains('a5')) return 'A5';
+    if (lower.contains('legal')) return 'LEGAL';
+    if (lower.contains('executive')) return 'EXECUTIVE';
+    if (lower.contains('tabloid')) return 'TABLOID';
     return 'LETTER';
+  }
+
+  static int _maxLineBytesForPaper(String paperName) {
+    return switch (paperName) {
+      'A4' => 595, // 4760 px at 600 DPI (brlaser HWMargins=12pt)
+      'A5' => 412,
+      'LEGAL' => 612,
+      'EXECUTIVE' => 519,
+      'A3' => 856,
+      _ => 612, // LETTER: 4896 px
+    };
+  }
+
+  static int _maxLinesForPaper(String paperName) {
+    return switch (paperName) {
+      'A4' => 6816,
+      'A5' => 4768,
+      'LEGAL' => 8208,
+      'EXECUTIVE' => 6108,
+      'A3' => 9792,
+      _ => 6400, // LETTER
+    };
   }
 
   static bool _allZeros(Uint8List line) {

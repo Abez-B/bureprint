@@ -6,8 +6,8 @@ import '../../../domain/models/print_request.dart';
 import '../../../domain/models/printer_device.dart';
 import '../printer_rasterizer.dart';
 
-/// Driver for thermal shipping label and barcode printers using TSPL / TSPL2 (TSC, Munbyn,
-/// Xprinter, Zebra-compatible label printers).
+/// Driver for thermal shipping label and barcode printers using TSPL / TSPL2
+/// (TSC, Munbyn, Xprinter 4", Rollo, Polono, Jadens, Phomemo, iDPRT, HPRT, Gainscha).
 class TsplRasterizer implements PrinterRasterizer {
   const TsplRasterizer();
 
@@ -19,10 +19,22 @@ class TsplRasterizer implements PrinterRasterizer {
 
   @override
   bool canHandle(PrinterDevice device) {
+    // TSC USB Vendor ID (0x1203)
+    if (device.vendorId == 0x1203 || device.vendorId == 4611) {
+      return true;
+    }
     final name = '${device.name} ${device.model ?? ''}'.toLowerCase();
     return name.contains('tspl') ||
-        name.contains('tsc') ||
+        RegExp(r'\btsc\b').hasMatch(name) ||
+        name.contains('tsc-') ||
         name.contains('munbyn') ||
+        name.contains('rollo') ||
+        name.contains('polono') ||
+        name.contains('jadens') ||
+        name.contains('phomemo') ||
+        name.contains('idprt') ||
+        name.contains('hprt') ||
+        name.contains('gainscha') ||
         name.contains('label') ||
         name.contains('4bar') ||
         name.contains('barcode') ||
@@ -90,7 +102,6 @@ class TsplRasterizer implements PrinterRasterizer {
     if (lower.contains('80mm')) {
       return (3.15, 6.0);
     }
-    // Default 4x6 inches
     return (4.0, 6.0);
   }
 }

@@ -5,8 +5,9 @@ import '../../../domain/models/print_request.dart';
 import '../../../domain/models/printer_device.dart';
 import '../printer_rasterizer.dart';
 
-/// Driver for Epson inkjet and laser printers using Epson ESC/P-R (Raster) command language.
-/// Compatible with Epson EcoTank (L-series, ET-series), WorkForce (WF-series), Stylus, Expression, and Artisan.
+/// Driver for Epson inkjet printers using Epson ESC/P-R / ESC/P2 Raster commands.
+/// Compatible with Epson EcoTank (L-series, ET-series), WorkForce (WF-series),
+/// Stylus, Expression (XP-series), Artisan, and Ink Tank printers.
 class EpsonEscprRasterizer implements PrinterRasterizer {
   const EpsonEscprRasterizer();
 
@@ -20,10 +21,21 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
   bool canHandle(PrinterDevice device) {
     // Epson USB Vendor ID is 0x04B8 (1208 in decimal)
     if (device.vendorId == 0x04B8 || device.vendorId == 1208) {
+      final name = '${device.name} ${device.model ?? ''}'.toLowerCase();
+      // Receipt POS models (TM-T, TM-M) use ESC/POS, not ESC/P-R
+      if (name.contains('tm-t') ||
+          name.contains('tm-m') ||
+          name.contains('tm-u') ||
+          name.contains('receipt')) {
+        return false;
+      }
       return true;
     }
     final name = '${device.name} ${device.model ?? ''}'.toLowerCase();
-    return name.contains('epson') ||
+    return name.contains('epson') &&
+            !name.contains('tm-t') &&
+            !name.contains('tm-m') &&
+            !name.contains('receipt') ||
         name.contains('ecotank') ||
         name.contains('workforce') ||
         name.contains('stylus') ||
@@ -34,7 +46,10 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
         name.contains('l3110') ||
         name.contains('l3150') ||
         name.contains('l3210') ||
-        name.contains('l3250');
+        name.contains('l3250') ||
+        name.contains('l380') ||
+        name.contains('l805') ||
+        name.contains('l130');
   }
 
   @override
@@ -48,20 +63,23 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
     buffer.add([0x1B, 0x28, 0x47, 0x01, 0x00, 0x01]);
 
     // 3. Set Unit: ESC ( U [len_l] [len_h] [unit]
-    // 0x0A (10) specifies 360 DPI base grid (3600 / 10 = 360)
+    // Base grid 3600 DPI: 0x0A = 360 DPI, 0x05 = 720 DPI
     final unit = settings.quality == PrintQuality.high ? 0x05 : 0x0A;
     buffer.add([0x1B, 0x28, 0x55, 0x01, 0x00, unit]);
 
-    // 4. Page length and orientation setup
-    final geom = _resolvePageGeometry(settings.paperSize);
+    // 4. Page length and margins at chosen DPI
+    final geom = _resolvePageGeometry(
+      settings.paperSize,
+      highDpi: settings.quality == PrintQuality.high,
+    );
     final pageLengthDots = geom.lengthDots;
     final pLLow = pageLengthDots & 0xFF;
     final pLHigh = (pageLengthDots >> 8) & 0xFF;
 
-    // ESC ( C [len_l] [len_h] [length_l] [length_h]
+    // ESC ( C [2] [0] [length_l] [length_h]
     buffer.add([0x1B, 0x28, 0x43, 0x02, 0x00, pLLow, pLHigh]);
 
-    // Page margins: ESC ( c [len_l] [len_h] [top_l] [top_h] [bottom_l] [bottom_h]
+    // Page top/bottom margins: ESC ( c [4] [0] [top_l] [top_h] [bottom_l] [bottom_h]
     buffer.add([0x1B, 0x28, 0x63, 0x04, 0x00, 0x00, 0x00, pLLow, pLHigh]);
 
     return buffer.toBytes();
@@ -79,9 +97,15 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
   }) {
     final buffer = BytesBuilder();
 
-    // Raster transfer unit (360 DPI or 720 DPI)
+    // Raster transfer unit matching canvas DPI (360 DPI or 720 DPI)
     final vUnit = settings.quality == PrintQuality.high ? 0x05 : 0x0A;
     final hUnit = vUnit;
+
+    // In ESC ., nL/nH specifies the number of PIXELS (dots) per scanline, NOT bytes!
+    final nL = widthPixels & 0xFF;
+    final nH = (widthPixels >> 8) & 0xFF;
+
+    int pendingSkipRows = 0;
 
     for (int y = 0; y < heightPixels; y++) {
       final offset = y * linesize;
@@ -90,7 +114,6 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
       final copyLen = math.min(linesize, pixelBytes.length - offset);
       final line = Uint8List.sublistView(pixelBytes, offset, offset + copyLen);
 
-      // Check if line is completely blank (white paper)
       bool isBlank = true;
       for (int i = 0; i < line.length; i++) {
         if (line[i] != 0) {
@@ -100,20 +123,37 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
       }
 
       if (isBlank) {
-        // Line feed to advance raster scanline without byte transfer
-        buffer.add([0x0A]);
+        pendingSkipRows++;
         continue;
       }
 
-      // Encode raster scanline using ESC . (ESC/P-R 8-bit / 1-bit raster graphics)
-      // Format: ESC . [mode] [v_unit] [h_unit] [m] [nL] [nH] [data...]
-      final nL = line.length & 0xFF;
-      final nH = (line.length >> 8) & 0xFF;
+      // Advance accumulated blank lines efficiently via ESC ( v
+      if (pendingSkipRows > 0) {
+        while (pendingSkipRows > 0) {
+          final step = math.min(pendingSkipRows, 30000);
+          buffer.add([
+            0x1B,
+            0x28,
+            0x76,
+            0x02,
+            0x00,
+            step & 0xFF,
+            (step >> 8) & 0xFF,
+          ]);
+          pendingSkipRows -= step;
+        }
+      }
 
+      // Reset horizontal print head to column 0: ESC $ 0 0
+      buffer.add([0x1B, 0x24, 0x00, 0x00]);
+
+      // Encode raster scanline using ESC . (1-bit black raster graphics):
+      // ESC . [compression=0 (raw)] [v_unit] [h_unit] [m=1 line] [nL] [nH] [data...]
       buffer.add([0x1B, 0x2E, 0x00, vUnit, hUnit, 0x01, nL, nH]);
       buffer.add(line);
-      // Advance to next row
-      buffer.add([0x0D, 0x0A]);
+
+      // Advance vertically by 1 dot row: ESC ( v [2] [0] [1] [0]
+      buffer.add([0x1B, 0x28, 0x76, 0x02, 0x00, 0x01, 0x00]);
     }
 
     // Form Feed: Eject sheet
@@ -128,21 +168,28 @@ class EpsonEscprRasterizer implements PrinterRasterizer {
     return [0x1B, 0x40];
   }
 
-  ({int lengthDots, int widthDots}) _resolvePageGeometry(String paperSize) {
+  ({int lengthDots, int widthDots}) _resolvePageGeometry(
+    String paperSize, {
+    required bool highDpi,
+  }) {
     final lower = paperSize.toLowerCase();
+    final mult = highDpi ? 2 : 1; // 720 DPI vs 360 DPI
     if (lower.contains('letter')) {
-      return (lengthDots: 3960, widthDots: 3060);
+      return (lengthDots: 3960 * mult, widthDots: 3060 * mult);
     }
     if (lower.contains('legal')) {
-      return (lengthDots: 5040, widthDots: 3060);
+      return (lengthDots: 5040 * mult, widthDots: 3060 * mult);
     }
     if (lower.contains('a5')) {
-      return (lengthDots: 2976, widthDots: 2097);
+      return (lengthDots: 2976 * mult, widthDots: 2097 * mult);
     }
     if (lower.contains('4x6')) {
-      return (lengthDots: 2160, widthDots: 1440);
+      return (lengthDots: 2160 * mult, widthDots: 1440 * mult);
     }
-    // Default ISO A4 at 360 DPI: 297mm x 360 / 25.4 = ~4209 dots, 210mm = ~2976 dots
-    return (lengthDots: 4209, widthDots: 2976);
+    if (lower.contains('5x7')) {
+      return (lengthDots: 2520 * mult, widthDots: 1800 * mult);
+    }
+    // Default ISO A4 at 360 DPI: 297mm = 4209 dots, 210mm = 2976 dots
+    return (lengthDots: 4209 * mult, widthDots: 2976 * mult);
   }
 }

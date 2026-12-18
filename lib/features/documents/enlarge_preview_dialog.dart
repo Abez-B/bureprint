@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 
 import '../../core/document/document_pipeline_engine.dart';
 import '../../core/document/office_document_converter.dart';
@@ -14,6 +15,14 @@ class EnlargePreviewDialog extends StatefulWidget {
     this.initialPage = 1,
     this.paperSize = 'iso_a4_210x297mm',
     this.landscape = false,
+    this.orientation = PrintOrientation.auto,
+    this.color = true,
+    this.scalingMode = ScalingMode.fitPrintableArea,
+    this.marginMode = MarginMode.standard,
+    this.customMarginTopMm = 10.0,
+    this.customMarginRightMm = 10.0,
+    this.customMarginBottomMm = 10.0,
+    this.customMarginLeftMm = 10.0,
     this.pagesPerSheet = PagesPerSheet.one,
     this.pageSelectionMode = PageSelectionMode.all,
     this.customPageRange = '',
@@ -24,6 +33,14 @@ class EnlargePreviewDialog extends StatefulWidget {
   final int initialPage;
   final String paperSize;
   final bool landscape;
+  final PrintOrientation orientation;
+  final bool color;
+  final ScalingMode scalingMode;
+  final MarginMode marginMode;
+  final double customMarginTopMm;
+  final double customMarginRightMm;
+  final double customMarginBottomMm;
+  final double customMarginLeftMm;
   final PagesPerSheet pagesPerSheet;
   final PageSelectionMode pageSelectionMode;
   final String customPageRange;
@@ -34,6 +51,14 @@ class EnlargePreviewDialog extends StatefulWidget {
     int initialPage = 1,
     String paperSize = 'iso_a4_210x297mm',
     bool landscape = false,
+    PrintOrientation orientation = PrintOrientation.auto,
+    bool color = true,
+    ScalingMode scalingMode = ScalingMode.fitPrintableArea,
+    MarginMode marginMode = MarginMode.standard,
+    double customMarginTopMm = 10.0,
+    double customMarginRightMm = 10.0,
+    double customMarginBottomMm = 10.0,
+    double customMarginLeftMm = 10.0,
     PagesPerSheet pagesPerSheet = PagesPerSheet.one,
     PageSelectionMode pageSelectionMode = PageSelectionMode.all,
     String customPageRange = '',
@@ -46,6 +71,14 @@ class EnlargePreviewDialog extends StatefulWidget {
         initialPage: initialPage,
         paperSize: paperSize,
         landscape: landscape,
+        orientation: orientation,
+        color: color,
+        scalingMode: scalingMode,
+        marginMode: marginMode,
+        customMarginTopMm: customMarginTopMm,
+        customMarginRightMm: customMarginRightMm,
+        customMarginBottomMm: customMarginBottomMm,
+        customMarginLeftMm: customMarginLeftMm,
         pagesPerSheet: pagesPerSheet,
         pageSelectionMode: pageSelectionMode,
         customPageRange: customPageRange,
@@ -59,6 +92,7 @@ class EnlargePreviewDialog extends StatefulWidget {
 
 class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
   final Map<int, Uint8List> _pageCache = {};
+  final Map<int, ({double width, double height})> _pageDimensions = {};
   bool _isLoading = true;
   String? _errorMessage;
   int _currentSheet = 1;
@@ -69,6 +103,22 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
   void initState() {
     super.initState();
     _initDocument();
+  }
+
+  bool _isSheetLandscape(List<int> pagesOnSheet) {
+    return switch (widget.orientation) {
+      PrintOrientation.portrait => false,
+      PrintOrientation.landscape => true,
+      PrintOrientation.auto => () {
+          if (pagesOnSheet.isNotEmpty) {
+            final dims = _pageDimensions[pagesOnSheet.first];
+            if (dims != null) {
+              return dims.width > dims.height + 1.0;
+            }
+          }
+          return widget.landscape;
+        }(),
+    };
   }
 
   Future<void> _initDocument() async {
@@ -89,6 +139,11 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
       try {
         final count = await UniversalPdfRenderer.instance
             .getPageCount(widget.document.filePath);
+        final dimsMap = await UniversalPdfRenderer.instance
+            .getAllPageDimensions(widget.document.filePath);
+        _pageDimensions
+          ..clear()
+          ..addAll(dimsMap);
         _rawTotalPages = count > 0 ? count : 1;
         _computePrintablePages();
 
@@ -103,13 +158,29 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
 
         await _renderCurrentSheetPages();
       } catch (e) {
+        final msg = e is Exception
+            ? e.toString().replaceFirst('Exception: ', '')
+            : '$e';
         setState(() {
           _isLoading = false;
-          _errorMessage = 'Unable to open document: $e';
+          _errorMessage = 'Unable to open document: $msg';
         });
       }
     } else {
       // Image document
+      try {
+        final bytes = await file.readAsBytes();
+        final decoder =
+            img.findDecoderForNamedImage(widget.document.filePath) ??
+                img.findDecoderForData(bytes);
+        final info = decoder?.startDecode(bytes);
+        if (info != null && info.width > 0 && info.height > 0) {
+          _pageDimensions[1] = (
+            width: info.width.toDouble(),
+            height: info.height.toDouble(),
+          );
+        }
+      } catch (_) {}
       _rawTotalPages = 1;
       _computePrintablePages();
       setState(() {
@@ -213,14 +284,15 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
     final file = File(widget.document.filePath);
     final totalSheets = _calculateTotalSheets();
     final currentPagesOnSheet = _pagesForCurrentSheet();
+    final currentLandscape = _isSheetLandscape(currentPagesOnSheet);
 
     final subtitleText = isImage
-        ? 'Image Preview · ${_formatPaperName(widget.paperSize)} (${widget.landscape ? "Landscape" : "Portrait"})${widget.pagesPerSheet != PagesPerSheet.one ? " · ${widget.pagesPerSheet.count}-Up" : ""}'
+        ? 'Image Preview · ${_formatPaperName(widget.paperSize)} (${currentLandscape ? "Landscape" : "Portrait"})${widget.pagesPerSheet != PagesPerSheet.one ? " · ${widget.pagesPerSheet.count}-Up" : ""}'
         : widget.pagesPerSheet == PagesPerSheet.one
             ? (_printablePages.length == _rawTotalPages
-                ? 'Page $_currentSheet of $_rawTotalPages · ${_formatPaperName(widget.paperSize)} (${widget.landscape ? "Landscape" : "Portrait"})'
-                : 'Page ${currentPagesOnSheet.isNotEmpty ? currentPagesOnSheet.first : _currentSheet} of $_rawTotalPages ($_currentSheet/${_printablePages.length} to print) · ${_formatPaperName(widget.paperSize)} (${widget.landscape ? "Landscape" : "Portrait"})')
-            : 'Sheet $_currentSheet of $totalSheets (p. ${currentPagesOnSheet.join(", ")}) of $_rawTotalPages pages · ${_formatPaperName(widget.paperSize)} (${widget.landscape ? "Landscape" : "Portrait"}) · ${widget.pagesPerSheet.count}-Up';
+                ? 'Page $_currentSheet of $_rawTotalPages · ${_formatPaperName(widget.paperSize)} (${currentLandscape ? "Landscape" : "Portrait"})'
+                : 'Page ${currentPagesOnSheet.isNotEmpty ? currentPagesOnSheet.first : _currentSheet} of $_rawTotalPages ($_currentSheet/${_printablePages.length} to print) · ${_formatPaperName(widget.paperSize)} (${currentLandscape ? "Landscape" : "Portrait"})')
+            : 'Sheet $_currentSheet of $totalSheets (p. ${currentPagesOnSheet.join(", ")}) of $_rawTotalPages pages · ${_formatPaperName(widget.paperSize)} (${currentLandscape ? "Landscape" : "Portrait"}) · ${widget.pagesPerSheet.count}-Up';
 
     return Dialog.fullscreen(
       backgroundColor: isDark ? Colors.black : Colors.white,
@@ -301,13 +373,18 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
                               }
                             : null,
                       ),
-                      Text(
-                        widget.pagesPerSheet == PagesPerSheet.one
-                            ? (_printablePages.length == _rawTotalPages
-                                ? 'Page $_currentSheet / $_rawTotalPages'
-                                : 'Page ${currentPagesOnSheet.isNotEmpty ? currentPagesOnSheet.first : _currentSheet} of $_rawTotalPages ($_currentSheet/${_printablePages.length} to print)')
-                            : 'Sheet $_currentSheet / $totalSheets (p. ${currentPagesOnSheet.join(", ")})',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Text(
+                          widget.pagesPerSheet == PagesPerSheet.one
+                              ? (_printablePages.length == _rawTotalPages
+                                  ? 'Page $_currentSheet / $_rawTotalPages'
+                                  : 'Page ${currentPagesOnSheet.isNotEmpty ? currentPagesOnSheet.first : _currentSheet} of $_rawTotalPages ($_currentSheet/${_printablePages.length} to print)')
+                              : 'Sheet $_currentSheet / $totalSheets (p. ${currentPagesOnSheet.join(", ")})',
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
                       ),
                       OutlinedButton.icon(
                         icon: const Icon(Icons.chevron_right),
@@ -339,60 +416,137 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
     }
 
     if (_errorMessage != null) {
-      return Padding(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.error_outline, size: 48),
-            const SizedBox(height: 12),
-            Text(
-              _errorMessage!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 14),
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24.0),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.error_outline, size: 48),
+                const SizedBox(height: 12),
+                Text(
+                  _errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       );
     }
 
     final paperDims = PaperDimensions.fromPaperSize(widget.paperSize);
-    final ratio = widget.landscape
+    final currentPagesOnSheet = _pagesForCurrentSheet();
+    final currentLandscape = _isSheetLandscape(currentPagesOnSheet);
+    final ratio = currentLandscape
         ? paperDims.landscapeAspectRatio
         : paperDims.portraitAspectRatio;
+    final physW = currentLandscape ? paperDims.heightMm : paperDims.widthMm;
+    final physH = currentLandscape ? paperDims.widthMm : paperDims.heightMm;
+    final margins = PrintSettings(
+      marginMode: widget.marginMode,
+      customMarginTopMm: widget.customMarginTopMm,
+      customMarginRightMm: widget.customMarginRightMm,
+      customMarginBottomMm: widget.customMarginBottomMm,
+      customMarginLeftMm: widget.customMarginLeftMm,
+    ).resolvedMarginsMm;
 
     return Padding(
       padding: const EdgeInsets.all(16.0),
       child: Center(
         child: AspectRatio(
           aspectRatio: ratio,
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color:
-                    isDark ? const Color(0xFF666666) : const Color(0xFFCCCCCC),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.15),
-                  blurRadius: 12,
-                  offset: const Offset(0, 4),
+          child: LayoutBuilder(
+            builder: (ctx, box) {
+              final padLeft = (box.maxWidth * (margins.left / physW))
+                  .clamp(0.0, box.maxWidth * 0.4);
+              final padRight = (box.maxWidth * (margins.right / physW))
+                  .clamp(0.0, box.maxWidth * 0.4);
+              final padTop = (box.maxHeight * (margins.top / physH))
+                  .clamp(0.0, box.maxHeight * 0.4);
+              final padBottom = (box.maxHeight * (margins.bottom / physH))
+                  .clamp(0.0, box.maxHeight * 0.4);
+
+              Widget content = isImage
+                  ? Image.file(file, fit: _resolveBoxFit(widget.scalingMode))
+                  : _buildEnlargedSheetContent(isDark);
+              if (!widget.color) {
+                content = ColorFiltered(
+                  colorFilter: _grayscaleFilter,
+                  child: content,
+                );
+              }
+
+              return Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0xFF666666)
+                        : const Color(0xFFCCCCCC),
+                    width: 1.5,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color:
+                          Colors.black.withValues(alpha: isDark ? 0.45 : 0.15),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: isImage
-                  ? Image.file(file, fit: BoxFit.contain)
-                  : _buildEnlargedSheetContent(isDark),
-            ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                        padLeft, padTop, padRight, padBottom),
+                    child: ClipRect(child: content),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
     );
+  }
+
+  static const ColorFilter _grayscaleFilter = ColorFilter.matrix(<double>[
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
+
+  BoxFit _resolveBoxFit(ScalingMode mode) {
+    return switch (mode) {
+      ScalingMode.fitPrintableArea => BoxFit.contain,
+      ScalingMode.fillPage => BoxFit.cover,
+      ScalingMode.originalSize => BoxFit.contain,
+      ScalingMode.fitWidth => BoxFit.fitWidth,
+      ScalingMode.fitHeight => BoxFit.fitHeight,
+    };
   }
 
   Widget _buildEnlargedSheetContent(bool isDark) {
@@ -405,7 +559,7 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
       final pageNum = pages.first;
       final bytes = _pageCache[pageNum];
       if (bytes != null) {
-        return Image.memory(bytes, fit: BoxFit.contain);
+        return Image.memory(bytes, fit: _resolveBoxFit(widget.scalingMode));
       }
       return Center(
         child: CircularProgressIndicator(
@@ -415,7 +569,7 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
     }
 
     if (widget.pagesPerSheet == PagesPerSheet.two) {
-      return widget.landscape
+      return _isSheetLandscape(pages)
           ? Row(
               children: [
                 Expanded(child: _buildEnlargedSlot(pages, 0, isDark)),
@@ -467,7 +621,14 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
   Widget _buildEnlargedSlot(List<int> pages, int slotIndex, bool isDark) {
     if (slotIndex >= pages.length) {
       return Container(
-        color: isDark ? Colors.white.withAlpha(5) : Colors.black.withAlpha(5),
+        margin: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF7F7F7),
+          border: Border.all(
+            color: const Color(0xFFEAEAEA),
+            width: 0.6,
+          ),
+        ),
       );
     }
 
@@ -477,9 +638,9 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
     return Container(
       margin: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141414) : const Color(0xFFFAFAFA),
+        color: Colors.white,
         border: Border.all(
-          color: isDark ? const Color(0xFF333333) : const Color(0xFFE0E0E0),
+          color: const Color(0xFFDADADA),
           width: 0.8,
         ),
       ),
@@ -487,14 +648,14 @@ class _EnlargePreviewDialogState extends State<EnlargePreviewDialog> {
         children: [
           Positioned.fill(
             child: bytes != null
-                ? Image.memory(bytes, fit: BoxFit.contain)
-                : Center(
+                ? Image.memory(bytes, fit: _resolveBoxFit(widget.scalingMode))
+                : const Center(
                     child: SizedBox(
                       width: 18,
                       height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: isDark ? Colors.white : Colors.black,
+                        color: Colors.black54,
                       ),
                     ),
                   ),

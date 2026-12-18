@@ -23,6 +23,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -31,19 +32,25 @@ class MainActivity : FlutterActivity() {
         private const val SHARE_RECEIVER_CHANNEL = "org.bureprint/share_receiver"
         private const val SHARE_EVENTS_CHANNEL = "org.bureprint/share_events"
         private const val ACTION_USB_PERMISSION = "org.bureprint.USB_PERMISSION"
+        private const val EXTRA_PERMISSION_DEVICE_ID = "bureprint_device_id"
     }
 
     private var usbMethodChannel: MethodChannel? = null
     private var usbEventSink: EventChannel.EventSink? = null
     private var shareEventSink: EventChannel.EventSink? = null
 
-    private var pendingPermissionResult: MethodChannel.Result? = null
+    private val permissionLock = Any()
+    private val pendingPermissionResults = mutableMapOf<Int, MethodChannel.Result>()
+
+    // Single background executor serializes USB I/O safely without spawning per-chunk threads
+    private val usbExecutor = Executors.newSingleThreadExecutor()
 
     // Active continuous USB print sessions (deviceId -> UsbSession)
     private data class UsbSession(
         val connection: UsbDeviceConnection,
         val iface: UsbInterface,
-        val outEndpoint: UsbEndpoint
+        val outEndpoint: UsbEndpoint,
+        val inEndpoint: UsbEndpoint?
     )
     private val activeUsbSessions = mutableMapOf<Int, UsbSession>()
 
@@ -58,20 +65,32 @@ class MainActivity : FlutterActivity() {
             val action = intent?.action ?: return
             when (action) {
                 ACTION_USB_PERMISSION -> {
-                    synchronized(this) {
-                        val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                        }
-                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        pendingPermissionResult?.success(granted)
-                        pendingPermissionResult = null
+                    val device: UsbDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    val targetDeviceId = device?.deviceId ?: intent.getIntExtra(EXTRA_PERMISSION_DEVICE_ID, -1)
 
-                        if (granted && device != null) {
-                            notifyDeviceAttached(device)
+                    val pendingResult: MethodChannel.Result? = synchronized(permissionLock) {
+                        if (targetDeviceId != -1) {
+                            pendingPermissionResults.remove(targetDeviceId)
+                        } else if (pendingPermissionResults.size == 1) {
+                            val key = pendingPermissionResults.keys.first()
+                            pendingPermissionResults.remove(key)
+                        } else {
+                            null
                         }
+                    }
+
+                    try {
+                        pendingResult?.success(granted)
+                    } catch (_: Exception) {}
+
+                    if (granted && device != null) {
+                        notifyDeviceAttached(device)
                     }
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
@@ -94,11 +113,21 @@ class MainActivity : FlutterActivity() {
                     }
                     if (device != null) {
                         closeUsbSessionInternal(device.deviceId)
+                        completePendingPermissionWithFalse(device.deviceId)
                         notifyDeviceDetached(device.deviceId)
                     }
                 }
             }
         }
+    }
+
+    private fun completePendingPermissionWithFalse(deviceId: Int) {
+        val pending = synchronized(permissionLock) {
+            pendingPermissionResults.remove(deviceId)
+        }
+        try {
+            pending?.success(false)
+        } catch (_: Exception) {}
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +138,7 @@ class MainActivity : FlutterActivity() {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(usbReceiver, filter)
         }
@@ -140,9 +169,20 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        synchronized(permissionLock) {
+            for (pending in pendingPermissionResults.values) {
+                try {
+                    pending.success(false)
+                } catch (_: Exception) {}
+            }
+            pendingPermissionResults.clear()
+        }
         try {
             closeAllUsbSessions()
             unregisterReceiver(usbReceiver)
+        } catch (_: Exception) {}
+        try {
+            usbExecutor.shutdownNow()
         } catch (_: Exception) {}
         try {
             nsdDiscoveryManager?.cleanUp()
@@ -229,6 +269,26 @@ class MainActivity : FlutterActivity() {
         nsdDiscoveryManager = NsdDiscoveryManager(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
+    private fun extractByteArray(call: MethodCall): ByteArray? {
+        return when (val raw = call.argument<Any>("bytes")) {
+            is ByteArray -> raw
+            is List<*> -> ByteArray(raw.size) { idx ->
+                (raw[idx] as? Number)?.toByte() ?: 0
+            }
+            else -> null
+        }
+    }
+
+    private fun safeReply(result: MethodChannel.Result, value: Any?) {
+        runOnUiThread {
+            if (!isDestroyed && !isFinishing) {
+                try {
+                    result.success(value)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     private fun handleUsbMethodCall(call: MethodCall, result: MethodChannel.Result) {
         val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager
         if (usbManager == null) {
@@ -270,67 +330,86 @@ class MainActivity : FlutterActivity() {
                     return
                 }
 
-                pendingPermissionResult = result
-                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
+                val previous = synchronized(permissionLock) {
+                    pendingPermissionResults.put(device.deviceId, result)
                 }
-                val permissionIntent = PendingIntent.getBroadcast(
-                    this,
-                    0,
-                    Intent(ACTION_USB_PERMISSION).setPackage(packageName),
-                    flags
-                )
-                usbManager.requestPermission(device, permissionIntent)
+                try {
+                    previous?.success(false)
+                } catch (_: Exception) {}
+
+                try {
+                    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val permIntent = Intent(ACTION_USB_PERMISSION).apply {
+                        setPackage(packageName)
+                        putExtra(EXTRA_PERMISSION_DEVICE_ID, device.deviceId)
+                    }
+                    val permissionIntent = PendingIntent.getBroadcast(
+                        this,
+                        device.deviceId,
+                        permIntent,
+                        flags
+                    )
+                    usbManager.requestPermission(device, permissionIntent)
+                } catch (_: Exception) {
+                    completePendingPermissionWithFalse(device.deviceId)
+                }
             }
 
             "openUsbSession" -> {
                 val deviceId = call.argument<Int>("deviceId")
+                val preferIppOverUsb = call.argument<Boolean>("preferIppOverUsb") ?: false
                 val device = findDeviceById(usbManager, deviceId)
                 if (device == null || !usbManager.hasPermission(device)) {
                     result.success(false)
                     return
                 }
-                closeUsbSessionInternal(device.deviceId)
-                val success = openUsbSessionInternal(usbManager, device)
-                result.success(success)
+                usbExecutor.execute {
+                    closeUsbSessionInternal(device.deviceId)
+                    val success = openUsbSessionInternal(usbManager, device, preferIppOverUsb)
+                    safeReply(result, success)
+                }
+            }
+
+            "finishIppOverUsb" -> {
+                val deviceId = call.argument<Int>("deviceId")
+                usbExecutor.execute {
+                    val ok = if (deviceId != null) finishIppOverUsbInternal(deviceId) else false
+                    safeReply(result, ok)
+                }
             }
 
             "writeUsbChunk" -> {
                 val deviceId = call.argument<Int>("deviceId")
-                val bytes = call.argument<ByteArray>("bytes") ?: run {
-                    val intList = call.argument<List<Int>>("bytes")
-                    intList?.map { it.toByte() }?.toByteArray()
-                }
+                val bytes = extractByteArray(call)
 
                 if (bytes == null || deviceId == null) {
                     result.error("INVALID_ARGS", "Missing deviceId or bytes", null)
                     return
                 }
 
-                Thread {
+                usbExecutor.execute {
                     val success = writeUsbChunkInternal(deviceId, bytes)
-                    runOnUiThread {
-                        result.success(success)
-                    }
-                }.start()
+                    safeReply(result, success)
+                }
             }
 
             "closeUsbSession" -> {
                 val deviceId = call.argument<Int>("deviceId")
-                if (deviceId != null) {
-                    closeUsbSessionInternal(deviceId)
+                usbExecutor.execute {
+                    if (deviceId != null) {
+                        closeUsbSessionInternal(deviceId)
+                    }
+                    safeReply(result, true)
                 }
-                result.success(true)
             }
 
             "sendBytes" -> {
                 val deviceId = call.argument<Int>("deviceId")
-                val bytes = call.argument<ByteArray>("bytes") ?: run {
-                    val intList = call.argument<List<Int>>("bytes")
-                    intList?.map { it.toByte() }?.toByteArray()
-                }
+                val bytes = extractByteArray(call)
 
                 if (bytes == null || deviceId == null) {
                     result.error("INVALID_ARGS", "Missing deviceId or bytes", null)
@@ -348,13 +427,10 @@ class MainActivity : FlutterActivity() {
                     return
                 }
 
-                // Execute transfer on background thread with persistent session support
-                Thread {
+                usbExecutor.execute {
                     val success = transmitBytesToUsbPrinter(usbManager, device, bytes)
-                    runOnUiThread {
-                        result.success(success)
-                    }
-                }.start()
+                    safeReply(result, success)
+                }
             }
 
             else -> result.notImplemented()
@@ -362,29 +438,56 @@ class MainActivity : FlutterActivity() {
     }
 
     @Synchronized
-    private fun openUsbSessionInternal(usbManager: UsbManager, device: UsbDevice): Boolean {
+    private fun openUsbSessionInternal(
+        usbManager: UsbManager,
+        device: UsbDevice,
+        preferIppOverUsb: Boolean = false
+    ): Boolean {
         var connection: UsbDeviceConnection? = null
-        var iface: UsbInterface? = null
+        var targetInterface: UsbInterface? = null
+        var outEndpoint: UsbEndpoint? = null
+        var inEndpoint: UsbEndpoint? = null
+        var bestScore = -1
         try {
             connection = usbManager.openDevice(device) ?: return false
 
-            var targetInterface: UsbInterface? = null
-            var outEndpoint: UsbEndpoint? = null
-
             for (i in 0 until device.interfaceCount) {
                 val itf = device.getInterface(i)
-                if (itf.interfaceClass == UsbConstants.USB_CLASS_PRINTER || targetInterface == null) {
-                    for (e in 0 until itf.endpointCount) {
-                        val ep = itf.getEndpoint(e)
-                        if (ep.direction == UsbConstants.USB_DIR_OUT) {
-                            targetInterface = itf
-                            outEndpoint = ep
-                            break
+                val isPrinterClass = itf.interfaceClass == UsbConstants.USB_CLASS_PRINTER
+                val isIppInterface = isPrinterClass &&
+                    itf.interfaceSubclass == 1 &&
+                    itf.interfaceProtocol == 4
+
+                var candidateBulkOut: UsbEndpoint? = null
+                var candidateAnyOut: UsbEndpoint? = null
+                var candidateBulkIn: UsbEndpoint? = null
+                for (e in 0 until itf.endpointCount) {
+                    val ep = itf.getEndpoint(e)
+                    if (ep.direction == UsbConstants.USB_DIR_OUT) {
+                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && candidateBulkOut == null) {
+                            candidateBulkOut = ep
+                        } else if (candidateAnyOut == null) {
+                            candidateAnyOut = ep
+                        }
+                    } else if (ep.direction == UsbConstants.USB_DIR_IN) {
+                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && candidateBulkIn == null) {
+                            candidateBulkIn = ep
                         }
                     }
                 }
-                if (targetInterface != null && targetInterface.interfaceClass == UsbConstants.USB_CLASS_PRINTER) {
-                    break
+                val chosenOut = candidateBulkOut ?: candidateAnyOut ?: continue
+
+                val score = when {
+                    preferIppOverUsb && isIppInterface -> 4
+                    !preferIppOverUsb && isPrinterClass && !isIppInterface -> 4
+                    isPrinterClass -> 3
+                    else -> 1
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    targetInterface = itf
+                    outEndpoint = chosenOut
+                    inEndpoint = candidateBulkIn
                 }
             }
 
@@ -398,16 +501,43 @@ class MainActivity : FlutterActivity() {
                 return false
             }
 
-            activeUsbSessions[device.deviceId] = UsbSession(connection, targetInterface, outEndpoint)
+            activeUsbSessions[device.deviceId] = UsbSession(connection, targetInterface, outEndpoint, inEndpoint)
             return true
         } catch (_: Exception) {
             try {
-                if (iface != null && connection != null) {
-                    connection.releaseInterface(iface)
+                if (targetInterface != null && connection != null) {
+                    connection.releaseInterface(targetInterface)
                 }
                 connection?.close()
             } catch (_: Exception) {}
             return false
+        }
+    }
+
+    private fun finishIppOverUsbInternal(deviceId: Int): Boolean {
+        val session = synchronized(this) { activeUsbSessions[deviceId] } ?: return false
+        val inEp = session.inEndpoint ?: return true
+        return try {
+            val readBuf = ByteArray(4096)
+            val totalResponse = StringBuilder()
+            // Read HTTP/IPP response header/body up to 4 seconds so printer commits the job
+            for (attempt in 0 until 4) {
+                val read = session.connection.bulkTransfer(inEp, readBuf, readBuf.size, 2500)
+                if (read <= 0) break
+                totalResponse.append(String(readBuf, 0, read, Charsets.ISO_8859_1))
+                if (totalResponse.contains("\r\n\r\n")) {
+                    // Check if HTTP 200 or 100
+                    break
+                }
+            }
+            val resp = totalResponse.toString()
+            if (resp.startsWith("HTTP/") && (resp.contains(" 4") || resp.contains(" 5"))) {
+                false
+            } else {
+                true
+            }
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -421,14 +551,12 @@ class MainActivity : FlutterActivity() {
             var offset = 0
             while (offset < data.size) {
                 val len = minOf(maxPacket, data.size - offset)
-                val buffer = ByteArray(len)
-                System.arraycopy(data, offset, buffer, 0, len)
                 // 30-second timeout allows mechanical motors & fuser rollers to warm up
-                val transferred = connection.bulkTransfer(endpoint, buffer, len, 30000)
-                if (transferred < 0) {
+                val transferred = connection.bulkTransfer(endpoint, data, offset, len, 30000)
+                if (transferred <= 0) {
                     return false
                 }
-                offset += len
+                offset += transferred
             }
             return true
         } catch (_: Exception) {
@@ -485,6 +613,19 @@ class MainActivity : FlutterActivity() {
         return device.deviceClass == UsbConstants.USB_CLASS_PER_INTERFACE
     }
 
+    private fun isIppOverUsbDevice(device: UsbDevice): Boolean {
+        for (i in 0 until device.interfaceCount) {
+            val itf = device.getInterface(i)
+            if (itf.interfaceClass == UsbConstants.USB_CLASS_PRINTER &&
+                itf.interfaceSubclass == 1 &&
+                itf.interfaceProtocol == 4
+            ) {
+                return true
+            }
+        }
+        return device.deviceSubclass == 0x04
+    }
+
     private fun findDeviceById(usbManager: UsbManager, deviceId: Int?): UsbDevice? {
         if (deviceId == null) return null
         return usbManager.deviceList.values.firstOrNull { it.deviceId == deviceId }
@@ -500,7 +641,7 @@ class MainActivity : FlutterActivity() {
             "manufacturerName" to if (hasPerm) device.manufacturerName else null,
             "productName" to if (hasPerm) device.productName else null,
             "hasPermission" to hasPerm,
-            "isIppOverUsb" to (device.deviceSubclass == 0x04)
+            "isIppOverUsb" to isIppOverUsbDevice(device)
         )
     }
 
@@ -511,7 +652,11 @@ class MainActivity : FlutterActivity() {
             "device" to deviceToMap(device, usbManager)
         )
         runOnUiThread {
-            usbEventSink?.success(map)
+            if (!isDestroyed && !isFinishing) {
+                try {
+                    usbEventSink?.success(map)
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -521,7 +666,11 @@ class MainActivity : FlutterActivity() {
             "deviceId" to deviceId
         )
         runOnUiThread {
-            usbEventSink?.success(map)
+            if (!isDestroyed && !isFinishing) {
+                try {
+                    usbEventSink?.success(map)
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -578,7 +727,11 @@ class MainActivity : FlutterActivity() {
                 initialSharedFiles.addAll(incomingFiles)
             } else {
                 runOnUiThread {
-                    shareEventSink?.success(incomingFiles)
+                    if (!isDestroyed && !isFinishing) {
+                        try {
+                            shareEventSink?.success(incomingFiles)
+                        } catch (_: Exception) {}
+                    }
                 }
             }
         }

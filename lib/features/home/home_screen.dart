@@ -43,181 +43,183 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       builder: (context, constraints) {
         return SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight:
-                  constraints.maxHeight - 28, // account for vertical padding
-            ),
-            child: IntrinsicHeight(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Compact Hero Card: Subtle border, balanced padding, sleek typography
-                  Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF1C1C1E) : Colors.black,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: isDark
-                            ? const Color(0xFF2C2C2E)
-                            : Colors.transparent,
-                        width: 1,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 760,
+                minHeight: (constraints.maxHeight - 28).clamp(0.0, 2000.0),
+              ),
+              child: IntrinsicHeight(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Compact Hero Card: Subtle border, balanced padding, sleek typography
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF1C1C1E) : Colors.black,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFF2C2C2E)
+                              : Colors.transparent,
+                          width: 1,
+                        ),
                       ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Image.asset(
-                                'assets/brand/icon-512.png',
-                                width: 38,
-                                height: 38,
-                                filterQuality: FilterQuality.medium,
-                                errorBuilder: (_, __, ___) => Container(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.asset(
+                                  'assets/brand/icon-512.png',
                                   width: 38,
                                   height: 38,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white24,
-                                    borderRadius: BorderRadius.circular(10),
+                                  filterQuality: FilterQuality.medium,
+                                  errorBuilder: (_, __, ___) => Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white24,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: const Icon(Icons.print,
+                                        size: 22, color: Colors.white),
                                   ),
-                                  child: const Icon(Icons.print,
-                                      size: 22, color: Colors.white),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            const Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'BurePrint',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.5,
+                              const SizedBox(width: 12),
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'BurePrint',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -0.5,
+                                      ),
                                     ),
-                                  ),
-                                  SizedBox(height: 1),
-                                  Text(
-                                    'Private, local-first printing',
-                                    style: TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 12,
+                                    SizedBox(height: 1),
+                                    Text(
+                                      'Private, local-first printing',
+                                      style: TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 12,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          // Quick action buttons in a balanced 3-column row
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _buildQuickAction(
+                                  context: context,
+                                  label: 'Images',
+                                  icon: Icons.photo_library_outlined,
+                                  route: '/documents?type=images',
+                                  isDark: isDark,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _buildQuickAction(
+                                  context: context,
+                                  label: 'Documents',
+                                  icon: Icons.description_outlined,
+                                  route: '/documents?type=documents',
+                                  isDark: isDark,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _buildQuickAction(
+                                  context: context,
+                                  label: 'All Files',
+                                  icon: Icons.folder_open_outlined,
+                                  route: '/documents?type=all',
+                                  isDark: isDark,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+
+                    // Section: Printers
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Printer',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                            fontSize: 15,
+                          ),
                         ),
-                        const SizedBox(height: 14),
-                        // Quick action buttons in a balanced 3-column row
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildQuickAction(
-                                context: context,
-                                label: 'Images',
-                                icon: Icons.photo_library_outlined,
-                                route: '/documents?type=images',
-                                isDark: isDark,
-                              ),
+                        GestureDetector(
+                          onTap: () => context.go('/printers'),
+                          child: Text(
+                            'View All',
+                            style: TextStyle(
+                              color: isDark ? Colors.white70 : Colors.black87,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _buildQuickAction(
-                                context: context,
-                                label: 'Documents',
-                                icon: Icons.description_outlined,
-                                route: '/documents?type=documents',
-                                isDark: isDark,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _buildQuickAction(
-                                context: context,
-                                label: 'All Files',
-                                icon: Icons.folder_open_outlined,
-                                route: '/documents?type=all',
-                                isDark: isDark,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 18),
+                    const SizedBox(height: 8),
+                    _buildPrinterStatusCard(context, selectedPrinter, isDark),
+                    const SizedBox(height: 18),
 
-                  // Section: Printers
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Printer',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
-                          fontSize: 15,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => context.go('/printers'),
-                        child: Text(
-                          'View All',
-                          style: TextStyle(
-                            color: isDark ? Colors.white70 : Colors.black87,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                    // Section: Active Jobs / Queue
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Print Queue',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.2,
+                            fontSize: 15,
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _buildPrinterStatusCard(context, selectedPrinter, isDark),
-                  const SizedBox(height: 18),
-
-                  // Section: Active Jobs / Queue
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Print Queue',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
-                          fontSize: 15,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => context.go('/queue'),
-                        child: Text(
-                          'View Queue',
-                          style: TextStyle(
-                            color: isDark ? Colors.white70 : Colors.black87,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                        GestureDetector(
+                          onTap: () => context.go('/queue'),
+                          child: Text(
+                            'View Queue',
+                            style: TextStyle(
+                              color: isDark ? Colors.white70 : Colors.black87,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _buildQueueStatusCard(
-                      context, activeJob, queueState.jobs.length, isDark),
-                  const Spacer(),
-                  const SizedBox(height: 24),
-                  _buildBottomFooter(context, isDark),
-                  const SizedBox(height: 8),
-                ],
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _buildQueueStatusCard(
+                        context, activeJob, queueState.jobs.length, isDark),
+                    const Spacer(),
+                    const SizedBox(height: 24),
+                    _buildBottomFooter(context, isDark),
+                    const SizedBox(height: 8),
+                  ],
+                ),
               ),
             ),
           ),
@@ -230,8 +232,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final linkColor = isDark ? Colors.white60 : Colors.black54;
 
     return Center(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           InkWell(
             borderRadius: BorderRadius.circular(4),

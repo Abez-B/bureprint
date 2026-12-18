@@ -72,6 +72,34 @@ enum PagesPerSheet {
       };
 }
 
+enum MarginMode {
+  standard,
+  narrow,
+  none,
+  wide,
+  custom;
+
+  String get displayName => switch (this) {
+        MarginMode.standard => 'Standard (6 mm)',
+        MarginMode.narrow => 'Narrow (3 mm)',
+        MarginMode.none => 'Borderless / None (0 mm)',
+        MarginMode.wide => 'Wide (15 mm)',
+        MarginMode.custom => 'Custom Margins',
+      };
+}
+
+enum PrintOrientation {
+  auto,
+  portrait,
+  landscape;
+
+  String get displayName => switch (this) {
+        PrintOrientation.auto => 'Auto (Original Per Page)',
+        PrintOrientation.portrait => 'Portrait',
+        PrintOrientation.landscape => 'Landscape',
+      };
+}
+
 /// Physical dimensions and aspect ratio for standard paper sizes.
 @immutable
 class PaperDimensions {
@@ -124,6 +152,7 @@ class PrintSettings {
     this.copies = 1,
     this.paperSize = 'iso_a4_210x297mm',
     this.landscape = false,
+    PrintOrientation? orientation,
     this.color = true,
     this.duplex = false,
     this.duplexMode = DuplexMode.oneSided,
@@ -135,11 +164,18 @@ class PrintSettings {
     this.scalingFitToPage = true,
     this.scalingMode = ScalingMode.fitPrintableArea,
     this.pagesPerSheet = PagesPerSheet.one,
-  });
+    this.marginMode = MarginMode.standard,
+    this.customMarginTopMm = 10.0,
+    this.customMarginRightMm = 10.0,
+    this.customMarginBottomMm = 10.0,
+    this.customMarginLeftMm = 10.0,
+  }) : orientation = orientation ??
+            (landscape ? PrintOrientation.landscape : PrintOrientation.auto);
 
   final int copies;
   final String paperSize;
   final bool landscape;
+  final PrintOrientation orientation;
   final bool color;
   final bool duplex;
   final DuplexMode duplexMode;
@@ -151,11 +187,34 @@ class PrintSettings {
   final bool scalingFitToPage;
   final ScalingMode scalingMode;
   final PagesPerSheet pagesPerSheet;
+  final MarginMode marginMode;
+  final double customMarginTopMm;
+  final double customMarginRightMm;
+  final double customMarginBottomMm;
+  final double customMarginLeftMm;
+
+  /// Effective margin insets in millimeters for the active [marginMode].
+  ({double top, double right, double bottom, double left})
+      get resolvedMarginsMm {
+    return switch (marginMode) {
+      MarginMode.standard => (top: 6.0, right: 6.0, bottom: 6.0, left: 6.0),
+      MarginMode.narrow => (top: 3.0, right: 3.0, bottom: 3.0, left: 3.0),
+      MarginMode.none => (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0),
+      MarginMode.wide => (top: 15.0, right: 15.0, bottom: 15.0, left: 15.0),
+      MarginMode.custom => (
+          top: customMarginTopMm.clamp(0.0, 50.0),
+          right: customMarginRightMm.clamp(0.0, 50.0),
+          bottom: customMarginBottomMm.clamp(0.0, 50.0),
+          left: customMarginLeftMm.clamp(0.0, 50.0),
+        ),
+    };
+  }
 
   PrintSettings copyWith({
     int? copies,
     String? paperSize,
     bool? landscape,
+    PrintOrientation? orientation,
     bool? color,
     bool? duplex,
     DuplexMode? duplexMode,
@@ -167,11 +226,25 @@ class PrintSettings {
     bool? scalingFitToPage,
     ScalingMode? scalingMode,
     PagesPerSheet? pagesPerSheet,
+    MarginMode? marginMode,
+    double? customMarginTopMm,
+    double? customMarginRightMm,
+    double? customMarginBottomMm,
+    double? customMarginLeftMm,
   }) {
+    final resolvedOrientation = orientation ??
+        (landscape != null
+            ? (landscape
+                ? PrintOrientation.landscape
+                : PrintOrientation.portrait)
+            : this.orientation);
+    final resolvedLandscape =
+        landscape ?? (resolvedOrientation == PrintOrientation.landscape);
     return PrintSettings(
       copies: copies ?? this.copies,
       paperSize: paperSize ?? this.paperSize,
-      landscape: landscape ?? this.landscape,
+      landscape: resolvedLandscape,
+      orientation: resolvedOrientation,
       color: color ?? this.color,
       duplex: duplex ?? this.duplex,
       duplexMode: duplexMode ?? this.duplexMode,
@@ -183,6 +256,11 @@ class PrintSettings {
       scalingFitToPage: scalingFitToPage ?? this.scalingFitToPage,
       scalingMode: scalingMode ?? this.scalingMode,
       pagesPerSheet: pagesPerSheet ?? this.pagesPerSheet,
+      marginMode: marginMode ?? this.marginMode,
+      customMarginTopMm: customMarginTopMm ?? this.customMarginTopMm,
+      customMarginRightMm: customMarginRightMm ?? this.customMarginRightMm,
+      customMarginBottomMm: customMarginBottomMm ?? this.customMarginBottomMm,
+      customMarginLeftMm: customMarginLeftMm ?? this.customMarginLeftMm,
     );
   }
 
@@ -190,6 +268,7 @@ class PrintSettings {
         'copies': copies,
         'paperSize': paperSize,
         'landscape': landscape,
+        'orientation': orientation.name,
         'color': color,
         'duplex': duplex,
         'duplexMode': duplexMode.name,
@@ -201,13 +280,26 @@ class PrintSettings {
         'scalingFitToPage': scalingFitToPage,
         'scalingMode': scalingMode.name,
         'pagesPerSheet': pagesPerSheet.name,
+        'marginMode': marginMode.name,
+        'customMarginTopMm': customMarginTopMm,
+        'customMarginRightMm': customMarginRightMm,
+        'customMarginBottomMm': customMarginBottomMm,
+        'customMarginLeftMm': customMarginLeftMm,
       };
 
   factory PrintSettings.fromJson(Map<String, dynamic> json) {
+    final legacyLandscape = json['landscape'] as bool? ?? false;
+    final parsedOrientation = json['orientation'] != null
+        ? PrintOrientation.values.byName(json['orientation'] as String)
+        : (legacyLandscape
+            ? PrintOrientation.landscape
+            : PrintOrientation.auto);
     return PrintSettings(
       copies: json['copies'] as int? ?? 1,
       paperSize: json['paperSize'] as String? ?? 'iso_a4_210x297mm',
-      landscape: json['landscape'] as bool? ?? false,
+      landscape:
+          legacyLandscape || parsedOrientation == PrintOrientation.landscape,
+      orientation: parsedOrientation,
       color: json['color'] as bool? ?? true,
       duplex: json['duplex'] as bool? ?? false,
       duplexMode: json['duplexMode'] != null
@@ -229,6 +321,17 @@ class PrintSettings {
       pagesPerSheet: json['pagesPerSheet'] != null
           ? PagesPerSheet.values.byName(json['pagesPerSheet'] as String)
           : PagesPerSheet.one,
+      marginMode: json['marginMode'] != null
+          ? MarginMode.values.byName(json['marginMode'] as String)
+          : MarginMode.standard,
+      customMarginTopMm:
+          (json['customMarginTopMm'] as num?)?.toDouble() ?? 10.0,
+      customMarginRightMm:
+          (json['customMarginRightMm'] as num?)?.toDouble() ?? 10.0,
+      customMarginBottomMm:
+          (json['customMarginBottomMm'] as num?)?.toDouble() ?? 10.0,
+      customMarginLeftMm:
+          (json['customMarginLeftMm'] as num?)?.toDouble() ?? 10.0,
     );
   }
 
@@ -240,6 +343,7 @@ class PrintSettings {
           copies == other.copies &&
           paperSize == other.paperSize &&
           landscape == other.landscape &&
+          orientation == other.orientation &&
           color == other.color &&
           duplex == other.duplex &&
           duplexMode == other.duplexMode &&
@@ -250,13 +354,19 @@ class PrintSettings {
           lastPage == other.lastPage &&
           scalingFitToPage == other.scalingFitToPage &&
           scalingMode == other.scalingMode &&
-          pagesPerSheet == other.pagesPerSheet;
+          pagesPerSheet == other.pagesPerSheet &&
+          marginMode == other.marginMode &&
+          customMarginTopMm == other.customMarginTopMm &&
+          customMarginRightMm == other.customMarginRightMm &&
+          customMarginBottomMm == other.customMarginBottomMm &&
+          customMarginLeftMm == other.customMarginLeftMm;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         copies,
         paperSize,
         landscape,
+        orientation,
         color,
         duplex,
         duplexMode,
@@ -268,7 +378,12 @@ class PrintSettings {
         scalingFitToPage,
         scalingMode,
         pagesPerSheet,
-      );
+        marginMode,
+        customMarginTopMm,
+        customMarginRightMm,
+        customMarginBottomMm,
+        customMarginLeftMm,
+      ]);
 }
 
 @immutable

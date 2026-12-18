@@ -6,6 +6,7 @@ import 'package:bureprint/core/ipp/ipp_constants.dart';
 import 'package:bureprint/core/ipp/ipp_message.dart';
 import 'package:bureprint/core/network/ipp_http_transport.dart';
 import 'package:bureprint/data/ipp/ipp_client.dart';
+import 'package:bureprint/domain/models/print_request.dart';
 import 'package:bureprint/domain/models/printer_capabilities.dart';
 import 'package:bureprint/domain/models/printer_device.dart';
 
@@ -209,6 +210,61 @@ void main() {
           documentBytes: [0x25, 0x50, 0x44, 0x46],
         ),
         throwsA(isA<IppException>()),
+      );
+    });
+
+    test(
+        'sends two-sided-long-edge and portrait orientation for pre-rotated PWG raster duplex jobs',
+        () async {
+      IppMessage? capturedJobMsg;
+      final fakeTransport = FakeIppHttpTransport((endpoint, reqBytes, policy) {
+        capturedJobMsg = codec.decode(reqBytes);
+        final res = IppMessage(
+          operationOrStatus: IppConstants.statusSuccessfulOk,
+          requestId: capturedJobMsg!.requestId,
+          attributeGroups: const [
+            IppAttributeGroup(
+              tag: IppConstants.jobAttributesTag,
+              attributes: [
+                IppAttribute(
+                  name: 'job-id',
+                  tag: IppConstants.tagInteger,
+                  values: [999],
+                ),
+              ],
+            ),
+          ],
+        );
+        return codec.encode(res);
+      });
+
+      final client = IppClient(transport: fakeTransport);
+      const capabilities = PrinterCapabilities(
+        operationsSupported: [0x0002],
+        documentFormats: ['image/pwg-raster'],
+      );
+
+      final jobId = await client.submitJob(
+        printer: testPrinter,
+        capabilities: capabilities,
+        jobName: 'DuplexPwg',
+        mimeType: 'image/pwg-raster',
+        documentBytes: [0x52, 0x61, 0x53, 0x32],
+        settings: const PrintSettings(
+          landscape: true,
+          duplex: true,
+          duplexMode: DuplexMode.longEdge,
+        ),
+      );
+
+      expect(jobId, equals(999));
+      expect(
+        capturedJobMsg?.findAttribute('sides')?.value,
+        equals('two-sided-long-edge'),
+      );
+      expect(
+        capturedJobMsg?.findAttribute('orientation-requested')?.value,
+        equals(3),
       );
     });
   });

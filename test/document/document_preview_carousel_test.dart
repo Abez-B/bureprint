@@ -90,5 +90,48 @@ void main() {
       expect(find.byType(DocumentPreviewCarousel), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+        'renders multi-page hero preview and paginates across all merged pages',
+        (tester) async {
+      final mergedDoc = testDocument.copyWith(
+        filePath: 'test_documents/BurePrint_Standalone_2Page_Test.pdf',
+        name: 'BurePrint_Standalone_2Page_Test.pdf',
+        pageCount: 2,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 520,
+              child: DocumentPreviewCarousel(
+                document: mergedDoc,
+                landscape: false,
+                scalingMode: ScalingMode.fitPrintableArea,
+                paperSize: 'iso_a4_210x297mm',
+                pagesPerSheet: PagesPerSheet.one,
+                marginMode: MarginMode.custom,
+                customMarginTopMm: 12,
+                customMarginRightMm: 15,
+                customMarginBottomMm: 12,
+                customMarginLeftMm: 15,
+                heroHorizontal: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('1 / 2'), findsOneWidget);
+
+      // Swipe to page 2
+      await tester.fling(find.byType(PageView), const Offset(-500, 0), 1200);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

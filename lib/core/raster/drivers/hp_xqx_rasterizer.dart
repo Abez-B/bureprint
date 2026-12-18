@@ -170,10 +170,11 @@ class HpLaserJetP1000Rasterizer implements PrinterRasterizer {
 
     final copies = math.max(1, settings.copies);
     final isDraft = settings.quality == PrintQuality.draft ? 1 : 0;
+    final useDuplex = settings.duplex && totalPages > 1;
 
     // START_PAGE Record (Type 3)
     final pageItems = <_RecordItem>[
-      _RecordItem(0x80000000, _u32Bytes(settings.duplex ? 192 : 180)),
+      _RecordItem(0x80000000, _u32Bytes(useDuplex ? 192 : 180)),
       _RecordItem(0x20000005, _u32Bytes(copies)),
       _RecordItem(0x20000006, _u32Bytes(7)), // DMBIN_AUTO
       _RecordItem(0x20000000, _u32Bytes(1)), // DMMEDIA_PLAIN
@@ -189,7 +190,7 @@ class HpLaserJetP1000Rasterizer implements PrinterRasterizer {
       _RecordItem(0x20000011, _u32Bytes(isDraft)), // EconoMode
     ];
 
-    if (settings.duplex) {
+    if (useDuplex) {
       final pause = (pageIndex % 2 == 0) ? 0 : 1;
       pageItems.add(_RecordItem(0x20000012, _u32Bytes(pause)));
     }

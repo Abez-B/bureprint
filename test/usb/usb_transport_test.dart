@@ -10,10 +10,13 @@ class FakeUsbHostBridge implements UsbHostBridge {
   FakeUsbHostBridge({
     this.permissionGranted = true,
     this.sendSuccess = true,
+    this.enumeratedDevices = const [],
   });
 
   bool permissionGranted;
   bool sendSuccess;
+  List<UsbPrinterDevice> enumeratedDevices;
+  int? lastSentDeviceId;
 
   final _attachedController = StreamController<UsbPrinterDevice>.broadcast();
   final _detachedController = StreamController<int>.broadcast();
@@ -26,20 +29,38 @@ class FakeUsbHostBridge implements UsbHostBridge {
 
   @override
   Future<List<UsbPrinterDevice>> enumerateDevices() async {
-    return const [];
+    return enumeratedDevices;
   }
 
   @override
-  Future<bool> hasPermission(int deviceId) async => permissionGranted;
+  Future<bool> hasPermission(int deviceId) async =>
+      deviceId > 0 && permissionGranted;
 
   @override
-  Future<bool> requestPermission(int deviceId) async => permissionGranted;
+  Future<bool> requestPermission(int deviceId) async =>
+      deviceId > 0 && permissionGranted;
 
   @override
-  Future<bool> sendBytes(int deviceId, List<int> bytes) async => sendSuccess;
+  Future<bool> sendBytes(int deviceId, List<int> bytes) async {
+    lastSentDeviceId = deviceId;
+    return sendSuccess;
+  }
+
+  List<int>? lastIppOverUsbBytes;
 
   @override
-  Future<bool> openUsbSession(int deviceId) async => sendSuccess;
+  Future<bool> sendIppOverUsb(int deviceId, List<int> httpIppBytes) async {
+    lastSentDeviceId = deviceId;
+    lastIppOverUsbBytes = httpIppBytes;
+    return sendSuccess;
+  }
+
+  @override
+  Future<bool> openUsbSession(
+    int deviceId, {
+    bool preferIppOverUsb = false,
+  }) async =>
+      sendSuccess;
 
   @override
   Future<bool> writeUsbChunk(int deviceId, List<int> bytes) async =>
@@ -87,6 +108,10 @@ void main() {
       final result = await transport.submit(testRequest);
       expect(result.accepted, isTrue);
       expect(result.jobId, startsWith('usb-1-'));
+      expect(fakeBridge.lastIppOverUsbBytes, isNotNull);
+      final httpHeader =
+          String.fromCharCodes(fakeBridge.lastIppOverUsbBytes!.take(40));
+      expect(httpHeader, contains('POST /ipp/print HTTP/1.1'));
     });
 
     test(
@@ -110,6 +135,37 @@ void main() {
       final result = await transport.submit(testRequest);
       expect(result.accepted, isFalse);
       expect(result.message, contains('USB permission was denied'));
+    });
+
+    test(
+        'resolves live USB deviceId by vendorId/productId when saved deviceId is stale (0)',
+        () async {
+      const savedBrother = UsbPrinterDevice(
+        deviceId: 0,
+        vendorId: 0x04F9,
+        productId: 0x0330,
+        deviceName: 'Brother HL-2321 series',
+      );
+      const liveBrother = UsbPrinterDevice(
+        deviceId: 1007,
+        vendorId: 0x04F9,
+        productId: 0x0330,
+        deviceName: '/dev/bus/usb/001/004',
+        productName: 'HL-2321 series',
+        hasPermission: true,
+      );
+
+      final fakeBridge = FakeUsbHostBridge(
+        permissionGranted: true,
+        sendSuccess: true,
+        enumeratedDevices: const [liveBrother],
+      );
+      final transport =
+          UsbPrintTransport(device: savedBrother, bridge: fakeBridge);
+
+      final result = await transport.submit(testRequest);
+      expect(result.accepted, isTrue);
+      expect(fakeBridge.lastSentDeviceId, equals(1007));
     });
   });
 }

@@ -28,26 +28,33 @@ class QueueScreen extends ConsumerWidget {
       ),
       body: queueState.jobs.isEmpty
           ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.inbox_outlined,
-                    size: 64,
-                    color: isDark
-                        ? const Color(0xFF757575)
-                        : const Color(0xFF9E9E9E),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'No print jobs in queue',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.inbox_outlined,
+                      size: 56,
+                      color: isDark
+                          ? const Color(0xFF757575)
+                          : const Color(0xFF9E9E9E),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text('Submitted documents will appear here.'),
-                ],
+                    const SizedBox(height: 14),
+                    Text(
+                      'No print jobs in queue',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Submitted documents will appear here.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
             )
           : ListView.builder(
@@ -116,9 +123,13 @@ class QueueScreen extends ConsumerWidget {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              'Copies: ${job.copies}${job.pageCount != null ? " · ${job.pageCount} pages" : ""}',
-                              style: const TextStyle(fontSize: 12),
+                            Flexible(
+                              child: Text(
+                                'Copies: ${job.copies}${job.pageCount != null ? " · ${job.pageCount} pages" : ""}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
                             if (job.status.isActive)
                               OutlinedButton(

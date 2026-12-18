@@ -1,0 +1,6 @@
+- Fixed multi-page PDF merging, preview, and mixed portrait/landscape orientation export
+- Added pure-Dart DOCX conversion and preview support
+- Fixed double-sided (duplex) Brother PJL / IPP sheet ordering
+- Fixed N-Up landscape sheet layout and redesigned Copies & Orientation controls
+- Added in-app Printer Compatibility matrix and user-importable HP USB Firmware (.dl) manager
+- Added responsive layout and Appium Android E2E QA suite

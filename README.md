@@ -29,18 +29,29 @@ Unlike conventional proprietary mobile printing suites, BurePrint processes all 
 
 ## ✨ Features & Capabilities
 
-### 🖨️ Universal Printer Driver & Hardware Engine
-Discovered printers are automatically matched to pure local drivers with visual engine verification badges:
+### 🖨️ Printer Compatibility (Supported vs. Not Supported)
 
-| Driver Engine | Target Printer Families | Protocols & Commands | Status |
+See the full model table in [`docs/supported-printers.md`](docs/supported-printers.md) (also accessible inside the app under **Settings → Supported & Unsupported Printers**).
+
+#### ✅ Supported / Driver Implemented
+| Driver Engine | Target Printer Families | Protocols & Commands | Support Stage |
 | :--- | :--- | :--- | :---: |
-| **PWG Raster (`RaS2`)** | Universal IPP-over-USB, AirPrint, Mopria, HP OfficeJet/Envy | PWG 5102.4 `RaS2` standard bitstream | ✅ Verified |
-| **Epson ESC/P-R** | Epson EcoTank (L3110, L3250), WorkForce, Stylus, XP | `ESC @`, `ESC ( G`, `ESC ( U`, `ESC .` raster | ✅ Verified |
-| **Samsung SPL / QPDL** | Samsung ML, SCX, CLP, SL-M laser series | PJL wrapped SPL binary compression | ✅ Verified |
-| **TSPL / TSPL2** | Thermal shipping label printers (TSC, Munbyn, Xprinter, Zebra) | TSPL `SIZE`, `GAP`, `BITMAP` 203 DPI commands | ✅ Verified |
-| **HP PCL & Host-Based** | HP LaserJet, DeskJet, P1005/P1006/P1008/M1005 MFP | PCL3/5/6 and XQX / JBIG stream encoding | ✅ Verified |
-| **Brother PJL** | Brother HL/DCP/MFC monochrome laser series | PJL header + brlaser delta raster bands | ✅ Verified |
-| **Standard ESC/POS** | 58mm & 80mm mobile receipt printers | 256-dot vertical chunked raster bitstream | ✅ Verified |
+| **IPP / IPPS & PWG Raster (`RaS2`)** | Wi-Fi AirPrint, Mopria, IPP Everywhere & USB Class 7/1/4 (IPP-over-USB) | Direct PDF & PWG 5102.4 `RaS2` bitstream | Standards-based |
+| **Epson ESC/P-R** | Epson EcoTank (L/ET-series), WorkForce, Stylus, XP | `ESC @`, `ESC ( G`, `ESC ( U`, `ESC .` raster | Driver implemented |
+| **Samsung SPL / QPDL** | Samsung ML, SCX, CLP, SL-M laser series | PJL-wrapped SPL/JBIG band compression | Driver implemented |
+| **TSPL / TSPL2 & ZPL II** | Thermal shipping labelers (Zebra, TSC, Munbyn, Rollo, Phomemo) | `BITMAP` / `^GFA` 203 DPI commands | Driver implemented |
+| **HP PCL & XQX Host-Based** | HP OfficeJet/DeskJet/LaserJet PCL + P1005/P1006/P1007/P1008/M1005 | PCL3/5e and XQX / JBIG stream encoding | Driver implemented |
+| **Brother PJL** | Brother HL/DCP/MFC monochrome laser series | PJL header + `brlaser` delta raster bands | Driver implemented |
+| **Standard ESC/POS & PostScript** | 58mm/80mm POS receipt printers & PostScript office lasers | 256-dot chunked `GS v 0` / PS Level 3 | Driver implemented |
+
+> Note: "Driver implemented" means the protocol encoder and unit tests exist; each specific physical model should still be test-printed before marking it hardware-verified. For F-Droid builds where firmware blobs are excluded, `.dl` firmware files for HP LaserJet P1005–P1505 can be downloaded from [GitHub Releases](https://github.com/Abez-B/bureprint/releases) and imported once under **Settings → HP USB Firmware (.dl)**.
+
+#### ⛔ Not Supported (Safely Blocked / Out of Scope)
+- **Canon CAPT / CARPS lasers** (`LBP2900`, `LBP3000`, `LBP3010`, `LBP3100`, `LBP3250`, `LBP6000`) — explicitly blocked for hardware safety.
+- **HP LaserJet `1018` / `1020`** — explicitly blocked for hardware safety.
+- **Strict URF-only Wi-Fi AirPrint printers** lacking `application/pdf` and `image/pwg-raster` support (`UNIRAST` encoder not yet implemented).
+- **Bluetooth SPP/BLE & Cloud-only printers** — local Wi-Fi IPP/IPPS and USB OTG only.
+- **Budget USB-only GDI / PCL3GUI / PCLm printers** lacking IPP-over-USB or PCL5e.
 
 ### 🔌 Persistent USB OTG Streaming Architecture
 - **Held-Open Hardware Sessions**: Native Android USB Host bridge (`MainActivity.kt` & `usb_host_bridge.dart`) maintains a persistent hardware session across all 256 KB Binder chunks. This prevents hardware FIFO buffer resets and stops printers from prematurely ejecting sheets before completion.
@@ -49,10 +60,9 @@ Discovered printers are automatically matched to pure local drivers with visual 
 ### 📄 Document Processing & Responsive Preview
 - **Reactive Document Preview**: True WYSIWYG sheet preview that calculates and renders exact aspect ratios for ISO A4, A3, A5, US Letter, Legal, Tabloid, Photo 4×6", Photo 5×7", and 58mm/80mm thermal rolls.
 - **Streamlined Print Options UI**: Clean separation of primary controls (Printer, Copies stepper, Paper Size, Orientation, Color mode) from an expandable **Advanced Settings** accordion (Pages to print dropdown, Duplex mode, N-Up sheet layouts, Scaling modes, Print quality, Collation).
-- **Zero-Overflow Mobile Layout**: Sized for responsive mobile viewports (360–420dp) with zero text wrapping glitches or layout shifts.
-- **Built-in Diagnostic Test Page**: One-tap diagnostic sheet featuring CMYK/RGB calibration wedges, grayscale density gradient, 360° nozzle radial star, line frequency ladders, micro-type ladder (4pt–17pt), margin rulers (cm/in), corner alignment targets, and an emerald green bottom-of-page verification banner.
-- **Multi-File PDF Merge & Export**: Batch-select multiple PDFs, photos, or documents and merge them locally into a single organized document.
-- **"Save as PDF" Virtual Printer**: Built-in virtual driver to export, save, or download re-composed and N-Up documents straight to local storage.
+- **Zero-Overflow Responsive Layout**: Adapts cleanly across portrait/landscape phones and tablet viewports without horizontal overflow.
+- **Multi-File PDF Merge & Export**: Batch-select PDFs, DOCX files, or photos with mixed orientations and merge them locally while preserving per-page orientation.
+- **"Save as PDF" Virtual Printer**: Export, save, or download re-composed, orientation-adjusted, and N-Up documents straight to local storage.
 
 ### 📱 Android Integration
 - **Android Share Sheet (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`)**: Share documents, PDFs, and photos straight into BurePrint from Chrome, WhatsApp, Drive, or Files.
@@ -103,10 +113,10 @@ Ready-to-assign GitHub Issue specifications for junior engineers and interns are
 - [x] **Universal Multi-Brand USB Driver Engine**: Completed (PWG, ESC/P-R, SPL, TSPL, PCL, PJL, ESC/POS).
 - [x] **Persistent USB OTG Session Streaming**: Completed.
 - [x] **Printer Diagnostic & Alignment Test Sheet**: Completed.
+- [x] **Local Microsoft Office DOCX Support**: Pure-Dart DOCX parser and PDF layout converter ([`lib/core/document/docx_converter.dart`](lib/core/document/docx_converter.dart)).
 - [ ] [Issue #1: Direct RAW TCP Socket Printing (Port 9100 / JetDirect)](docs/issues/01-raw-tcp-jetdirect.md)
 - [ ] [Issue #2: Bluetooth SPP / BLE Printing for Mobile Thermal & Labelers](docs/issues/02-bluetooth-spp-ble.md)
 - [ ] [Issue #3: In-App Web Browser & HTML Page Printing](docs/issues/03-in-app-web-html-printing.md)
-- [ ] [Issue #4: Local Microsoft Office Document Support (DOCX, XLSX, PPTX)](docs/issues/04-office-docs-local-rendering.md)
 
 ---
 

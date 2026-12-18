@@ -11,7 +11,8 @@ abstract interface class UsbHostBridge {
   Future<bool> requestPermission(int deviceId);
   Future<bool> hasPermission(int deviceId);
   Future<bool> sendBytes(int deviceId, List<int> bytes);
-  Future<bool> openUsbSession(int deviceId);
+  Future<bool> sendIppOverUsb(int deviceId, List<int> httpIppBytes);
+  Future<bool> openUsbSession(int deviceId, {bool preferIppOverUsb = false});
   Future<bool> writeUsbChunk(int deviceId, List<int> bytes);
   Future<void> closeUsbSession(int deviceId);
   Stream<UsbPrinterDevice> get onDeviceAttached;
@@ -114,11 +115,16 @@ class AndroidUsbHostBridge implements UsbHostBridge {
   }
 
   @override
-  Future<bool> openUsbSession(int deviceId) async {
+  Future<bool> openUsbSession(
+    int deviceId, {
+    bool preferIppOverUsb = false,
+  }) async {
     if (!_isSupportedPlatform) return false;
     try {
-      final bool? result = await _methodChannel
-          .invokeMethod<bool>('openUsbSession', {'deviceId': deviceId});
+      final bool? result = await _methodChannel.invokeMethod<bool>(
+        'openUsbSession',
+        {'deviceId': deviceId, 'preferIppOverUsb': preferIppOverUsb},
+      );
       return result ?? false;
     } catch (_) {
       return false;
@@ -129,9 +135,10 @@ class AndroidUsbHostBridge implements UsbHostBridge {
   Future<bool> writeUsbChunk(int deviceId, List<int> bytes) async {
     if (!_isSupportedPlatform) return false;
     try {
+      final typedBytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
       final bool? result = await _methodChannel.invokeMethod<bool>(
         'writeUsbChunk',
-        {'deviceId': deviceId, 'bytes': bytes},
+        {'deviceId': deviceId, 'bytes': typedBytes},
       );
       return result ?? false;
     } catch (_) {
@@ -152,20 +159,56 @@ class AndroidUsbHostBridge implements UsbHostBridge {
   Future<bool> sendBytes(int deviceId, List<int> bytes) async {
     if (!_isSupportedPlatform) return false;
     try {
+      final typedBytes = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
       final opened = await openUsbSession(deviceId);
       if (!opened) return false;
 
       const chunkSize = 128 * 1024; // 128 KB chunks
       try {
-        for (int i = 0; i < bytes.length; i += chunkSize) {
-          final end =
-              (i + chunkSize < bytes.length) ? i + chunkSize : bytes.length;
-          final chunk = bytes.sublist(i, end);
+        for (int i = 0; i < typedBytes.length; i += chunkSize) {
+          final end = (i + chunkSize < typedBytes.length)
+              ? i + chunkSize
+              : typedBytes.length;
+          final chunk = Uint8List.sublistView(typedBytes, i, end);
           final success = await writeUsbChunk(deviceId, chunk);
           if (!success) {
             return false;
           }
         }
+        return true;
+      } finally {
+        await closeUsbSession(deviceId);
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> sendIppOverUsb(int deviceId, List<int> httpIppBytes) async {
+    if (!_isSupportedPlatform) return false;
+    try {
+      final typedBytes = httpIppBytes is Uint8List
+          ? httpIppBytes
+          : Uint8List.fromList(httpIppBytes);
+      final opened = await openUsbSession(deviceId, preferIppOverUsb: true);
+      if (!opened) return false;
+
+      const chunkSize = 128 * 1024;
+      try {
+        for (int i = 0; i < typedBytes.length; i += chunkSize) {
+          final end = (i + chunkSize < typedBytes.length)
+              ? i + chunkSize
+              : typedBytes.length;
+          final chunk = Uint8List.sublistView(typedBytes, i, end);
+          final success = await writeUsbChunk(deviceId, chunk);
+          if (!success) {
+            return false;
+          }
+        }
+        // Drain HTTP/IPP response from Bulk IN endpoint so printer completes transaction
+        await _methodChannel
+            .invokeMethod<bool>('finishIppOverUsb', {'deviceId': deviceId});
         return true;
       } finally {
         await closeUsbSession(deviceId);

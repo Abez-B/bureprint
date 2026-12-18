@@ -165,8 +165,14 @@ class AppShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selected = _destinations.indexWhere((d) => d.path == location);
+    final selectedIndex = selected < 0 ? 0 : selected;
+    final size = MediaQuery.sizeOf(context);
+    final isWideOrLandscape = size.width >= 600;
+    final isCompactHeight = size.height < 480;
+
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: isCompactHeight ? 44 : null,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -174,8 +180,8 @@ class AppShell extends StatelessWidget {
               borderRadius: BorderRadius.circular(5),
               child: Image.asset(
                 'assets/brand/icon-512.png',
-                width: 24,
-                height: 24,
+                width: isCompactHeight ? 20 : 24,
+                height: isCompactHeight ? 20 : 24,
                 filterQuality: FilterQuality.medium,
                 errorBuilder: (_, __, ___) => const Icon(Icons.print, size: 20),
               ),
@@ -189,18 +195,65 @@ class AppShell extends StatelessWidget {
           ],
         ),
       ),
-      body: child,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: selected < 0 ? 0 : selected,
-        onDestinationSelected: (index) => context.go(_destinations[index].path),
-        destinations: [
-          for (final destination in _destinations)
-            NavigationDestination(
-              icon: Icon(destination.icon),
-              label: destination.label,
+      body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isWideOrLandscape) ...[
+            LayoutBuilder(
+              builder: (ctx, railConstraints) {
+                final isExtended = size.width >= 1000 && size.height >= 500;
+                final labelType = isExtended
+                    ? NavigationRailLabelType.none
+                    : (size.height >= 420
+                        ? NavigationRailLabelType.all
+                        : NavigationRailLabelType.selected);
+                return SingleChildScrollView(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: railConstraints.maxHeight,
+                    ),
+                    child: IntrinsicHeight(
+                      child: NavigationRail(
+                        selectedIndex: selectedIndex,
+                        onDestinationSelected: (index) =>
+                            context.go(_destinations[index].path),
+                        labelType: labelType,
+                        extended: isExtended,
+                        destinations: [
+                          for (final destination in _destinations)
+                            NavigationRailDestination(
+                              icon: Icon(destination.icon),
+                              label: Text(destination.label),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
+            const VerticalDivider(width: 1, thickness: 1),
+          ],
+          Expanded(
+            key: const ValueKey('shell-body-content'),
+            child: child,
+          ),
         ],
       ),
+      bottomNavigationBar: isWideOrLandscape
+          ? null
+          : NavigationBar(
+              selectedIndex: selectedIndex,
+              onDestinationSelected: (index) =>
+                  context.go(_destinations[index].path),
+              destinations: [
+                for (final destination in _destinations)
+                  NavigationDestination(
+                    icon: Icon(destination.icon),
+                    label: destination.label,
+                  ),
+              ],
+            ),
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:image/image.dart' as img;
@@ -9,11 +10,14 @@ import '../../domain/models/printer_device.dart';
 import 'drivers/brother_pjl_rasterizer.dart';
 import 'drivers/epson_escpr_rasterizer.dart';
 import 'drivers/hp_xqx_rasterizer.dart';
+import 'drivers/postscript_rasterizer.dart';
 import 'drivers/pwg_rasterizer.dart';
 import 'drivers/samsung_spl_rasterizer.dart';
 import 'drivers/standard_rasterizers.dart';
 import 'drivers/tspl_rasterizer.dart';
+import 'drivers/zpl_rasterizer.dart';
 import 'printer_driver_registry.dart';
+import 'printer_rasterizer.dart';
 
 /// Service that coordinates rendering document pages into raw bitmaps
 /// and encoding them into the target printer's native command language.
@@ -102,14 +106,10 @@ class DocumentRasterizerEngine {
         const StandardPclRasterizer();
     final output = BytesBuilder();
 
-    // 1. Session / Job Header
-    output.add(driver.createJobHeader(settings, jobName));
-
-    // 2. Determine pages to print
+    // 1. Determine pages to print
+    final isImage = mimeType.startsWith('image/');
     final renderer = UniversalPdfRenderer.instance;
-    final totalDocPages = mimeType.startsWith('image/')
-        ? 1
-        : await renderer.getPageCount(filePath);
+    final totalDocPages = isImage ? 1 : await renderer.getPageCount(filePath);
 
     final pagesToPrint = resolvePageList(settings, totalDocPages);
 
@@ -117,15 +117,19 @@ class DocumentRasterizerEngine {
         driver is BrotherPjlRasterizer ||
         driver is SamsungSplRasterizer ||
         driver is PwgRasterizer ||
-        driver is StandardPclRasterizer;
+        driver is PostScriptRasterizer;
 
     final int targetDpi;
     if (driver is EpsonEscprRasterizer) {
       targetDpi = settings.quality == PrintQuality.high ? 720 : 360;
-    } else if (driver is EscPosRasterizer || driver is TsplRasterizer) {
+    } else if (driver is EscPosRasterizer ||
+        driver is TsplRasterizer ||
+        driver is ZplRasterizer) {
       targetDpi = 203; // Standard thermal DPI
     } else if (isLaserPrinter) {
       targetDpi = 600;
+    } else if (driver is StandardPclRasterizer) {
+      targetDpi = settings.quality == PrintQuality.high ? 600 : 300;
     } else {
       targetDpi = switch (settings.quality) {
         PrintQuality.draft => 150,
@@ -134,12 +138,34 @@ class DocumentRasterizerEngine {
       };
     }
 
-    // Paper canvas geometry at target DPI
-    final geom = getPaperGeometry(settings.paperSize);
+    // Paper canvas geometry scaled accurately to target DPI
+    final geom = getPaperGeometry(settings.paperSize, dpi: targetDpi);
 
-    // 3. Partition pages into sheets based on PagesPerSheet (N-Up)
+    // Inspect per-page dimensions so mixed portrait/landscape PDFs honor PrintOrientation.auto
+    final Map<int, ({double width, double height})> pageDimsMap =
+        isImage ? const {} : await renderer.getAllPageDimensions(filePath);
+
+    // 2. Partition pages into sheets based on PagesPerSheet (N-Up)
     final int nUp = settings.pagesPerSheet.count;
     final int totalSheets = (pagesToPrint.length + nUp - 1) ~/ nUp;
+    final effectiveSettings = (settings.duplex && totalSheets <= 1)
+        ? settings.copyWith(duplex: false, duplexMode: DuplexMode.oneSided)
+        : settings;
+
+    // 3. Session / Job Header (emitted once sheet count & duplex mode are resolved)
+    output.add(driver.createJobHeader(effectiveSettings, jobName));
+
+    Uint8List? cachedImageBytes;
+    bool? imageIsLandscape;
+    if (isImage) {
+      cachedImageBytes = await File(filePath).readAsBytes();
+      final decoder = img.findDecoderForNamedImage(filePath) ??
+          img.findDecoderForData(cachedImageBytes);
+      final info = decoder?.startDecode(cachedImageBytes);
+      if (info != null && info.width > 0 && info.height > 0) {
+        imageIsLandscape = info.width > info.height;
+      }
+    }
 
     for (int s = 0; s < totalSheets; s++) {
       onProgress?.call(s + 1, totalSheets);
@@ -149,23 +175,66 @@ class DocumentRasterizerEngine {
         math.min((s + 1) * nUp, pagesToPrint.length),
       );
 
-      final bitmapData = await _renderSheetToMonochromeBitmap(
-        filePath: filePath,
-        mimeType: mimeType,
-        sheetPages: sheetPages,
-        settings: settings,
-        targetDpi: targetDpi,
-        geom: geom,
+      final bool isSheetLandscape = switch (effectiveSettings.orientation) {
+        PrintOrientation.portrait => false,
+        PrintOrientation.landscape => true,
+        PrintOrientation.auto => () {
+            if (isImage) {
+              return imageIsLandscape ?? effectiveSettings.landscape;
+            }
+            final dims = pageDimsMap[sheetPages.first];
+            if (dims != null) return dims.width > dims.height + 1.0;
+            return effectiveSettings.landscape;
+          }(),
+      };
+
+      final sheetSettings = effectiveSettings.copyWith(
+        landscape: isSheetLandscape,
+        orientation: isSheetLandscape
+            ? PrintOrientation.landscape
+            : PrintOrientation.portrait,
       );
 
-      final pageBytes = driver.encodePage(
-        pixelBytes: bitmapData.bytes,
-        widthPixels: bitmapData.width,
-        heightPixels: bitmapData.height,
-        linesize: bitmapData.linesize,
-        settings: settings,
-        pageIndex: s,
-        totalPages: totalSheets,
+      final int logicalW =
+          isSheetLandscape ? geom.printableHeight : geom.printableWidth;
+      final int logicalH =
+          isSheetLandscape ? geom.printableWidth : geom.printableHeight;
+      final int pdfMaxW = nUp > 1 ? math.max(logicalW, logicalH) : logicalW;
+      final int pdfMaxH = nUp > 1 ? math.max(logicalW, logicalH) : logicalH;
+
+      final rawPageImages = <Uint8List>[];
+      if (isImage) {
+        rawPageImages.add(cachedImageBytes!);
+      } else {
+        for (final pageNum in sheetPages) {
+          final pngBytes = await renderer.renderPageImage(
+            filePath: filePath,
+            pageNumber: pageNum,
+            dpi: targetDpi,
+            maxWidthPx: pdfMaxW,
+            maxHeightPx: pdfMaxH,
+            forPrint: true,
+          );
+          if (pngBytes == null) {
+            throw StateError('Failed to rasterize document page $pageNum');
+          }
+          rawPageImages.add(pngBytes);
+        }
+      }
+
+      // Perform heavy decode, resize, Bayer dithering, rotation & compression off UI thread
+      final pageIndex = s;
+      final pageBytes = await Isolate.run(
+        () => _processAndEncodeSheet(
+          rawPageImages: rawPageImages,
+          settings: sheetSettings,
+          physicalW: geom.printableWidth,
+          physicalH: geom.printableHeight,
+          dpi: targetDpi,
+          driver: driver,
+          pageIndex: pageIndex,
+          totalPages: totalSheets,
+        ),
       );
 
       output.add(pageBytes);
@@ -177,42 +246,202 @@ class DocumentRasterizerEngine {
     return output.toBytes();
   }
 
-  /// Resolves the printable area at 600 DPI for standard paper sizes.
+  /// Runs completely off the main UI isolate to prevent UI freezes / ANRs and
+  /// packs pixels directly into the 1-bit monochrome sheet buffer to keep memory minimal.
+  static List<int> _processAndEncodeSheet({
+    required List<Uint8List> rawPageImages,
+    required PrintSettings settings,
+    required int physicalW,
+    required int physicalH,
+    required int dpi,
+    required PrinterRasterizer driver,
+    required int pageIndex,
+    required int totalPages,
+  }) {
+    final int logicalW = settings.landscape ? physicalH : physicalW;
+    final int logicalH = settings.landscape ? physicalW : physicalH;
+    final int linesize = (physicalW + 7) >> 3;
+    final Uint8List packed = Uint8List(linesize * physicalH);
+
+    // Apply user margins inset (keep at least a 64x64 content area cleanly)
+    final marginsMm = (settings.scalingMode == ScalingMode.fillPage &&
+            settings.marginMode == MarginMode.standard)
+        ? (top: 0.0, right: 0.0, bottom: 0.0, left: 0.0)
+        : settings.resolvedMarginsMm;
+    final pxPerMm = dpi / 25.4;
+    final maxHorizPad = math.max(0, (logicalW - 64) ~/ 2);
+    final maxVertPad = math.max(0, (logicalH - 64) ~/ 2);
+    final int padLeft =
+        (marginsMm.left * pxPerMm).round().clamp(0, maxHorizPad);
+    final int padRight =
+        (marginsMm.right * pxPerMm).round().clamp(0, maxHorizPad);
+    final int padTop = (marginsMm.top * pxPerMm).round().clamp(0, maxVertPad);
+    final int padBottom =
+        (marginsMm.bottom * pxPerMm).round().clamp(0, maxVertPad);
+
+    final int contentW = math.max(64, logicalW - padLeft - padRight);
+    final int contentH = math.max(64, logicalH - padTop - padBottom);
+
+    final slots = _partitionSlots(contentW, contentH, settings.pagesPerSheet)
+        .map(
+          (slot) => (
+            x: slot.x + padLeft,
+            y: slot.y + padTop,
+            w: slot.w,
+            h: slot.h,
+          ),
+        )
+        .toList();
+
+    for (int i = 0; i < rawPageImages.length && i < slots.length; i++) {
+      final slot = slots[i];
+      var pageImg = img.decodeImage(rawPageImages[i]);
+      if (pageImg == null) {
+        throw StateError('Failed to decode rendered page image');
+      }
+      pageImg = img.bakeOrientation(pageImg);
+
+      // Keep sub-pages aligned to the user's chosen sheet orientation (1:1 with preview)
+      // rather than silently rotating portrait sub-pages inside 4-Up landscape slots.
+      final int preTargetW = slot.w;
+      final int preTargetH = slot.h;
+
+      final double scale = switch (settings.scalingMode) {
+        ScalingMode.fitPrintableArea =>
+          math.min(preTargetW / pageImg.width, preTargetH / pageImg.height),
+        ScalingMode.fillPage =>
+          math.max(preTargetW / pageImg.width, preTargetH / pageImg.height),
+        ScalingMode.originalSize => 1.0,
+        ScalingMode.fitWidth => preTargetW / pageImg.width,
+        ScalingMode.fitHeight => preTargetH / pageImg.height,
+      };
+
+      int drawW = math.max(1, (pageImg.width * scale).round());
+      int drawH = math.max(1, (pageImg.height * scale).round());
+
+      // Guard against extreme aspect ratios (e.g., fillPage on a tall/panoramic banner)
+      // by cropping the source image to the visible window before resizing.
+      if (drawW > preTargetW * 2 || drawH > preTargetH * 2) {
+        final cropW = math.min(
+          pageImg.width,
+          math.max(1, (preTargetW / scale).round()),
+        );
+        final cropH = math.min(
+          pageImg.height,
+          math.max(1, (preTargetH / scale).round()),
+        );
+        final cropX = ((pageImg.width - cropW) ~/ 2).clamp(0, pageImg.width);
+        final cropY = ((pageImg.height - cropH) ~/ 2).clamp(0, pageImg.height);
+        pageImg = img.copyCrop(
+          pageImg,
+          x: cropX,
+          y: cropY,
+          width: cropW,
+          height: cropH,
+        );
+        drawW = math.max(1, (pageImg.width * scale).round());
+        drawH = math.max(1, (pageImg.height * scale).round());
+      }
+
+      if (drawW != pageImg.width || drawH != pageImg.height) {
+        pageImg = img.copyResize(pageImg, width: drawW, height: drawH);
+      }
+
+      final int drawX = slot.x + (slot.w - drawW) ~/ 2;
+      final int drawY = slot.y + (slot.h - drawH) ~/ 2;
+      final int slotRight = slot.x + slot.w;
+      final int slotBottom = slot.y + slot.h;
+      final bool isLandscape = settings.landscape;
+
+      // Write binarized bits directly into the 1-bit physical buffer, performing
+      // landscape 90-degree clockwise rotation inline with zero extra image buffer.
+      for (final pixel in pageImg) {
+        if (pixel.a < 32) continue;
+        final num lum = pixel.luminance;
+        if (lum >= 252) continue;
+
+        final int lx = drawX + pixel.x;
+        final int ly = drawY + pixel.y;
+        if (lx < slot.x || lx >= slotRight || ly < slot.y || ly >= slotBottom) {
+          continue;
+        }
+
+        final int px = isLandscape ? (physicalW - 1 - ly) : lx;
+        final int py = isLandscape ? lx : ly;
+        if (px < 0 || px >= physicalW || py < 0 || py >= physicalH) {
+          continue;
+        }
+
+        final int threshold =
+            lum < 160 ? 255 : _bayer8x8[((py & 7) << 3) | (px & 7)];
+        if (lum < threshold) {
+          packed[py * linesize + (px >> 3)] |= (1 << (7 - (px & 7)));
+        }
+      }
+    }
+
+    return driver.encodePage(
+      pixelBytes: packed,
+      widthPixels: physicalW,
+      heightPixels: physicalH,
+      linesize: linesize,
+      settings: settings,
+      pageIndex: pageIndex,
+      totalPages: totalPages,
+    );
+  }
+
+  /// Resolves the printable area in pixels for standard paper sizes at [dpi].
   static ({int printableWidth, int printableHeight}) getPaperGeometry(
-      String paperSize) {
+    String paperSize, {
+    int dpi = 600,
+  }) {
     final lower = paperSize.toLowerCase();
-    if (lower.contains('letter')) {
-      return (printableWidth: 4924, printableHeight: 6432);
-    }
-    if (lower.contains('legal')) {
-      return (printableWidth: 4924, printableHeight: 8208);
-    }
-    if (lower.contains('executive')) {
-      return (printableWidth: 4158, printableHeight: 6108);
-    }
-    if (lower.contains('a5')) {
-      return (printableWidth: 3304, printableHeight: 4768);
-    }
-    if (lower.contains('b5')) {
-      return (printableWidth: 4107, printableHeight: 5878);
-    }
-    if (lower.contains('a3')) {
-      return (printableWidth: 6848, printableHeight: 9792);
-    }
-    if (lower.contains('4x6')) {
-      return (printableWidth: 2320, printableHeight: 3520);
-    }
-    if (lower.contains('5x7')) {
-      return (printableWidth: 2920, printableHeight: 4120);
-    }
+
+    // Thermal POS rolls (standard 203 DPI head widths: 58mm = 384 dots, 80mm = 576 dots)
     if (lower.contains('58mm') || lower.contains('pos58')) {
-      return (printableWidth: 1180, printableHeight: 2400);
+      final w = ((384 * dpi) / 203.0).round() & ~7;
+      final h = ((812 * dpi) / 203.0).round();
+      return (printableWidth: math.max(8, w), printableHeight: math.max(8, h));
     }
     if (lower.contains('80mm') || lower.contains('pos80')) {
-      return (printableWidth: 1728, printableHeight: 3600);
+      final w = ((576 * dpi) / 203.0).round() & ~7;
+      final h = ((1218 * dpi) / 203.0).round();
+      return (printableWidth: math.max(8, w), printableHeight: math.max(8, h));
     }
-    // Default ISO A4 (210 x 297 mm, 600 DPI with 3.3mm unprintable margins)
-    return (printableWidth: 4784, printableHeight: 6848);
+
+    // Base geometries at 600 DPI
+    final ({int w, int h}) base600;
+    if (lower.contains('letter')) {
+      base600 = (w: 4924, h: 6432);
+    } else if (lower.contains('legal')) {
+      base600 = (w: 4924, h: 8208);
+    } else if (lower.contains('executive')) {
+      base600 = (w: 4158, h: 6108);
+    } else if (lower.contains('a5')) {
+      base600 = (w: 3304, h: 4768);
+    } else if (lower.contains('b5')) {
+      base600 = (w: 4107, h: 5878);
+    } else if (lower.contains('a3')) {
+      base600 = (w: 6848, h: 9792);
+    } else if (lower.contains('4x6')) {
+      base600 = (w: 2320, h: 3520);
+    } else if (lower.contains('5x7')) {
+      base600 = (w: 2920, h: 4120);
+    } else {
+      // Default ISO A4 (210 x 297 mm, 600 DPI with 3.3mm unprintable margins)
+      base600 = (w: 4784, h: 6848);
+    }
+
+    if (dpi == 600) {
+      return (printableWidth: base600.w, printableHeight: base600.h);
+    }
+    final scaledW = ((base600.w * dpi) / 600.0).round() & ~7;
+    final scaledH = ((base600.h * dpi) / 600.0).round();
+    return (
+      printableWidth: math.max(8, scaledW),
+      printableHeight: math.max(8, scaledH),
+    );
   }
 
   static List<int> resolvePageList(PrintSettings settings, int totalPages) {
@@ -255,189 +484,7 @@ class DocumentRasterizerEngine {
     }
   }
 
-  Future<_MonochromeBitmap> _renderSheetToMonochromeBitmap({
-    required String filePath,
-    required String mimeType,
-    required List<int> sheetPages,
-    required PrintSettings settings,
-    required int targetDpi,
-    required ({int printableWidth, int printableHeight}) geom,
-  }) async {
-    // 1. Determine logical sheet dimensions:
-    // When landscape is requested, the page is viewed horizontally:
-    // logical width = printableHeight (long edge, e.g. 6848), logical height = printableWidth (short edge, e.g. 4784).
-    final int logicalW;
-    final int logicalH;
-    if (settings.landscape) {
-      logicalW = geom.printableHeight;
-      logicalH = geom.printableWidth;
-    } else {
-      logicalW = geom.printableWidth;
-      logicalH = geom.printableHeight;
-    }
-
-    final nUp = settings.pagesPerSheet.count;
-
-    // Fast path for standard 1-Up prints: avoids extra full-sheet compositing allocation
-    if (nUp == 1 && sheetPages.isNotEmpty) {
-      final pageNum = sheetPages.first;
-      final rawPageImg = await _renderSinglePageImage(
-        filePath: filePath,
-        mimeType: mimeType,
-        pageNumber: pageNum,
-        targetDpi: targetDpi,
-      );
-
-      var transformed = rawPageImg;
-
-      // Calculate scale factor according to ScalingMode
-      final double scale;
-      switch (settings.scalingMode) {
-        case ScalingMode.fitPrintableArea:
-          scale = math.min(
-            logicalW / transformed.width,
-            logicalH / transformed.height,
-          );
-          break;
-        case ScalingMode.fillPage:
-          scale = math.max(
-            logicalW / transformed.width,
-            logicalH / transformed.height,
-          );
-          break;
-        case ScalingMode.originalSize:
-          scale = 1.0;
-          break;
-        case ScalingMode.fitWidth:
-          scale = logicalW / transformed.width;
-          break;
-        case ScalingMode.fitHeight:
-          scale = logicalH / transformed.height;
-          break;
-      }
-
-      final drawW = math.max(1, (transformed.width * scale).round());
-      final drawH = math.max(1, (transformed.height * scale).round());
-
-      if (drawW != transformed.width || drawH != transformed.height) {
-        transformed = img.copyResize(transformed, width: drawW, height: drawH);
-      }
-
-      // Always composite onto a complete white paper sheet canvas of logicalW x logicalH.
-      // This guarantees the printed page always matches the exact hardware paper boundary,
-      // eliminating partial heights, truncated lines, or paper size mismatch engine faults.
-      final sheetCanvas = img.Image(width: logicalW, height: logicalH);
-      img.fill(sheetCanvas, color: img.ColorRgba8(255, 255, 255, 255));
-
-      final drawX = ((logicalW - drawW) ~/ 2)
-          .clamp(0, math.max(0, logicalW - drawW))
-          .toInt();
-      final drawY = ((logicalH - drawH) ~/ 2)
-          .clamp(0, math.max(0, logicalH - drawH))
-          .toInt();
-
-      img.compositeImage(sheetCanvas, transformed, dstX: drawX, dstY: drawY);
-
-      var finalSheet = sheetCanvas;
-      if (settings.landscape) {
-        finalSheet = img.copyRotate(finalSheet, angle: 90);
-      }
-
-      return _binarizeToMonochrome(finalSheet);
-    }
-
-    // Multi-page N-Up compositing path (2-Up or 4-Up)
-    final sheetCanvas = img.Image(width: logicalW, height: logicalH);
-    img.fill(sheetCanvas, color: img.ColorRgba8(255, 255, 255, 255));
-
-    final slots = _partitionSlots(logicalW, logicalH, settings.pagesPerSheet);
-
-    for (int i = 0; i < sheetPages.length && i < slots.length; i++) {
-      final pageNum = sheetPages[i];
-      final slot = slots[i];
-
-      var pageImg = await _renderSinglePageImage(
-        filePath: filePath,
-        mimeType: mimeType,
-        pageNumber: pageNum,
-        targetDpi: targetDpi,
-      );
-
-      // Auto-orient sub-page to maximize printable slot area
-      if ((pageImg.width > pageImg.height) != (slot.w > slot.h)) {
-        pageImg = img.copyRotate(pageImg, angle: 90);
-      }
-
-      final double scale;
-      switch (settings.scalingMode) {
-        case ScalingMode.fitPrintableArea:
-          scale = math.min(slot.w / pageImg.width, slot.h / pageImg.height);
-          break;
-        case ScalingMode.fillPage:
-          scale = math.max(slot.w / pageImg.width, slot.h / pageImg.height);
-          break;
-        case ScalingMode.originalSize:
-          scale = 1.0;
-          break;
-        case ScalingMode.fitWidth:
-          scale = slot.w / pageImg.width;
-          break;
-        case ScalingMode.fitHeight:
-          scale = slot.h / pageImg.height;
-          break;
-      }
-
-      final drawW = math.max(1, (pageImg.width * scale).round());
-      final drawH = math.max(1, (pageImg.height * scale).round());
-
-      if (drawW != pageImg.width || drawH != pageImg.height) {
-        pageImg = img.copyResize(pageImg, width: drawW, height: drawH);
-      }
-
-      final drawX = slot.x + (slot.w - drawW) ~/ 2;
-      final drawY = slot.y + (slot.h - drawH) ~/ 2;
-
-      img.compositeImage(sheetCanvas, pageImg, dstX: drawX, dstY: drawY);
-    }
-
-    var finalSheet = sheetCanvas;
-    if (settings.landscape) {
-      finalSheet = img.copyRotate(finalSheet, angle: 90);
-    }
-
-    return _binarizeToMonochrome(finalSheet);
-  }
-
-  Future<img.Image> _renderSinglePageImage({
-    required String filePath,
-    required String mimeType,
-    required int pageNumber,
-    required int targetDpi,
-  }) async {
-    final Uint8List? pngBytes;
-
-    if (mimeType.startsWith('image/')) {
-      pngBytes = await File(filePath).readAsBytes();
-    } else {
-      pngBytes = await UniversalPdfRenderer.instance.renderPageImage(
-        filePath: filePath,
-        pageNumber: pageNumber,
-        dpi: targetDpi,
-      );
-    }
-
-    if (pngBytes == null) {
-      throw StateError('Failed to rasterize document page $pageNumber');
-    }
-
-    final decoded = img.decodeImage(pngBytes);
-    if (decoded == null) {
-      throw StateError('Failed to decode rendered page image');
-    }
-    return decoded;
-  }
-
-  List<({int x, int y, int w, int h})> _partitionSlots(
+  static List<({int x, int y, int w, int h})> _partitionSlots(
     int sheetW,
     int sheetH,
     PagesPerSheet pagesPerSheet,
@@ -472,58 +519,4 @@ class DocumentRasterizerEngine {
         ];
     }
   }
-
-  /// Converts an image into high-contrast 1-bit packed bi-level bitmap with Bayer halftoning.
-  /// - Solid dark pixels (luminance < 160) receive 100% solid black dots.
-  /// - Anti-aliasing edges and midtones (160 <= lum < 252) are dithered against Bayer 8x8 matrix.
-  /// - Paper white (lum >= 252 or transparent) stays clean white.
-  _MonochromeBitmap _binarizeToMonochrome(img.Image image) {
-    final width = image.width;
-    final height = image.height;
-    final linesize = (width + 7) >> 3;
-    final packed = Uint8List(linesize * height);
-
-    for (int y = 0; y < height; y++) {
-      final rowOffset = y * linesize;
-      final bayerY = (y & 7) << 3;
-
-      for (int x = 0; x < width; x++) {
-        final pixel = image.getPixel(x, y);
-        if (pixel.a < 32) continue; // Transparent: white paper
-
-        final lum = pixel.luminance;
-        if (lum < 252) {
-          // Solid text & vector lines (< 160) get solid black dot.
-          // Midtones/anti-aliased edges (160..251) dither with Bayer 8x8 matrix.
-          final threshold = lum < 160 ? 255 : _bayer8x8[bayerY | (x & 7)];
-          if (lum < threshold) {
-            final byteIndex = rowOffset + (x >> 3);
-            final bitIndex = 7 - (x & 7);
-            packed[byteIndex] |= (1 << bitIndex);
-          }
-        }
-      }
-    }
-
-    return _MonochromeBitmap(
-      bytes: packed,
-      width: width,
-      height: height,
-      linesize: linesize,
-    );
-  }
-}
-
-class _MonochromeBitmap {
-  const _MonochromeBitmap({
-    required this.bytes,
-    required this.width,
-    required this.height,
-    required this.linesize,
-  });
-
-  final Uint8List bytes;
-  final int width;
-  final int height;
-  final int linesize;
 }

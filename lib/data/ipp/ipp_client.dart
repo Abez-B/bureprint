@@ -3,6 +3,7 @@ import '../../core/ipp/ipp_constants.dart';
 import '../../core/ipp/ipp_message.dart';
 import '../../core/network/ipp_http_transport.dart';
 import '../../domain/interfaces/printer_capabilities_provider.dart';
+import '../../domain/models/print_request.dart';
 import '../../domain/models/printer_capabilities.dart';
 import '../../domain/models/printer_device.dart';
 
@@ -165,6 +166,7 @@ class IppClient implements PrinterCapabilitiesProvider {
     required String mimeType,
     required List<int> documentBytes,
     int copies = 1,
+    PrintSettings? settings,
   }) async {
     final uri = Uri.parse(printer.endpointUri);
 
@@ -185,6 +187,7 @@ class IppClient implements PrinterCapabilitiesProvider {
         mimeType: mimeType,
         documentBytes: documentBytes,
         copies: copies,
+        settings: settings,
       );
     } else if (capabilities.supportsPrintJob) {
       // 2. Single-step submission: Print-Job
@@ -195,12 +198,77 @@ class IppClient implements PrinterCapabilitiesProvider {
         mimeType: mimeType,
         documentBytes: documentBytes,
         copies: copies,
+        settings: settings,
       );
     } else {
       throw const IppException(
         'Printer supports neither Create-Job (0x0005) nor Print-Job (0x0002) operations',
       );
     }
+  }
+
+  List<IppAttribute> _buildJobAttributes(
+    int copies,
+    PrintSettings? settings, {
+    String? mimeType,
+  }) {
+    final attrs = <IppAttribute>[
+      IppAttribute(
+        name: 'copies',
+        tag: IppConstants.tagInteger,
+        values: [copies],
+      ),
+    ];
+    if (settings == null) return attrs;
+
+    final sides = settings.duplex
+        ? (settings.duplexMode == DuplexMode.shortEdge
+            ? 'two-sided-short-edge'
+            : 'two-sided-long-edge')
+        : 'one-sided';
+    attrs.add(IppAttribute(
+      name: 'sides',
+      tag: IppConstants.tagKeyword,
+      values: [sides],
+    ));
+
+    if (settings.paperSize.isNotEmpty) {
+      attrs.add(IppAttribute(
+        name: 'media',
+        tag: IppConstants.tagKeyword,
+        values: [settings.paperSize],
+      ));
+    }
+
+    // Raster streams (PWG Raster / URF) are already rotated into physical portrait
+    // coordinates by DocumentRasterizerEngine; sending landscape here double-rotates.
+    final isPreRotatedRaster =
+        mimeType == 'image/pwg-raster' || mimeType == 'image/urf';
+    final orientationEnum = (!isPreRotatedRaster && settings.landscape) ? 4 : 3;
+    attrs.add(IppAttribute(
+      name: 'orientation-requested',
+      tag: IppConstants.tagEnum,
+      values: [orientationEnum],
+    ));
+
+    attrs.add(IppAttribute(
+      name: 'print-color-mode',
+      tag: IppConstants.tagKeyword,
+      values: [settings.color ? 'color' : 'monochrome'],
+    ));
+
+    final qualityVal = switch (settings.quality) {
+      PrintQuality.draft => 3,
+      PrintQuality.normal => 4,
+      PrintQuality.high => 5,
+    };
+    attrs.add(IppAttribute(
+      name: 'print-quality',
+      tag: IppConstants.tagEnum,
+      values: [qualityVal],
+    ));
+
+    return attrs;
   }
 
   Future<int> _submitSingleStepJob({
@@ -210,6 +278,7 @@ class IppClient implements PrinterCapabilitiesProvider {
     required String mimeType,
     required List<int> documentBytes,
     required int copies,
+    PrintSettings? settings,
   }) async {
     final reqId = _nextRequestId();
     final message = IppMessage(
@@ -248,13 +317,7 @@ class IppClient implements PrinterCapabilitiesProvider {
         ),
         IppAttributeGroup(
           tag: IppConstants.jobAttributesTag,
-          attributes: [
-            IppAttribute(
-              name: 'copies',
-              tag: IppConstants.tagInteger,
-              values: [copies],
-            ),
-          ],
+          attributes: _buildJobAttributes(copies, settings, mimeType: mimeType),
         ),
       ],
       data: documentBytes,
@@ -287,6 +350,7 @@ class IppClient implements PrinterCapabilitiesProvider {
     required String mimeType,
     required List<int> documentBytes,
     required int copies,
+    PrintSettings? settings,
   }) async {
     // Step 1: Create-Job
     final createReqId = _nextRequestId();
@@ -321,13 +385,7 @@ class IppClient implements PrinterCapabilitiesProvider {
         ),
         IppAttributeGroup(
           tag: IppConstants.jobAttributesTag,
-          attributes: [
-            IppAttribute(
-              name: 'copies',
-              tag: IppConstants.tagInteger,
-              values: [copies],
-            ),
-          ],
+          attributes: _buildJobAttributes(copies, settings, mimeType: mimeType),
         ),
       ],
     );

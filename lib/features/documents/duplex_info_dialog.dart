@@ -37,9 +37,9 @@ class DuplexInfoDialog extends StatelessWidget {
             // Long Edge Option
             _buildOptionCard(
               context,
-              title: 'Long Edge (Book Flip)',
+              title: 'Long Edge (297mm / A4 Side)',
               subtitle:
-                  'Standard for portrait documents. Flips like a book page from left-to-right so both sides are right-side-up.',
+                  'Portrait: Book flip (left-to-right).\nLandscape / 4-Up Landscape: Calendar flip (top-to-bottom).',
               isDark: isDark,
               child: _buildBookFlipDiagram(isDark),
             ),
@@ -48,9 +48,9 @@ class DuplexInfoDialog extends StatelessWidget {
             // Short Edge Option
             _buildOptionCard(
               context,
-              title: 'Short Edge (Calendar/Notepad Flip)',
+              title: 'Short Edge (210mm / A4 End)',
               subtitle:
-                  'Flips along the top edge like a legal pad or hanging wall calendar.',
+                  'Portrait: Calendar/notepad flip (top-to-bottom).\nLandscape / 4-Up Landscape: Book flip (left-to-right).',
               isDark: isDark,
               child: _buildNotepadFlipDiagram(isDark),
             ),

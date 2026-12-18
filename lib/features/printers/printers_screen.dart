@@ -214,12 +214,14 @@ class PrintersScreen extends ConsumerWidget {
   Widget _buildUsbCard(
     BuildContext context,
     WidgetRef ref,
-    dynamic usbDev,
+    UsbPrinterDevice usbDev,
     PrinterRegistryState printerState,
     bool isDark,
   ) {
-    final isSelected =
-        printerState.selectedPrinter?.id == 'usb-${usbDev.deviceId}';
+    final persistentId = usbDev.toPrinterDevice().id;
+    final isSelected = printerState.selectedPrinter?.id == persistentId ||
+        printerState.selectedPrinter?.id == 'usb-${usbDev.deviceId}' ||
+        printerState.selectedPrinter?.usbDeviceId == usbDev.deviceId;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),

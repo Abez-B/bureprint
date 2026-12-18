@@ -58,7 +58,10 @@ class SystemFilePickerService implements FilePickerService {
 
       final ioFile = File(path);
       final size = file.size > 0 ? file.size : (await ioFile.length());
-      final extension = (file.extension ?? '').toLowerCase();
+      var extension = (file.extension ?? '').toLowerCase();
+      if (extension.isEmpty && path.contains('.')) {
+        extension = path.split('.').last.toLowerCase();
+      }
 
       String mimeType = 'application/octet-stream';
       if (extension == 'pdf') {

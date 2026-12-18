@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image/image.dart' as img;
 
 import '../../core/document/file_exporter_service.dart';
+import '../../core/document/pure_dart_pdf_merger.dart';
 import '../../core/document/universal_pdf_renderer.dart';
 import '../../core/raster/document_rasterizer_engine.dart';
 import '../../core/raster/printer_driver_registry.dart';
@@ -21,7 +22,7 @@ import '../printers/printers_provider.dart';
 import '../queue/queue_provider.dart';
 import 'document_preview_carousel.dart';
 import 'document_provider.dart';
-import 'duplex_info_dialog.dart';
+import 'print_settings_dialogs.dart';
 
 class PrintSettingsModal extends ConsumerStatefulWidget {
   const PrintSettingsModal({
@@ -32,11 +33,11 @@ class PrintSettingsModal extends ConsumerStatefulWidget {
   final ImportedDocument document;
 
   static Future<void> show(BuildContext context, ImportedDocument doc) {
-    return showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => PrintSettingsModal(document: doc),
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => PrintSettingsModal(document: doc),
+      ),
     );
   }
 
@@ -48,42 +49,22 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
   late int _copies;
   late String _paperSize;
   late bool _landscape;
+  late PrintOrientation _orientation;
+  bool _hasMixedOrientations = false;
   late bool _color;
   late DuplexMode _duplexMode;
   late ScalingMode _scalingMode;
   late PrintQuality _quality;
   late PageSelectionMode _pageSelectionMode;
   late PagesPerSheet _pagesPerSheet;
-  late TextEditingController _pageRangeController;
+  late MarginMode _marginMode;
+  late double _customMarginTopMm;
+  late double _customMarginRightMm;
+  late double _customMarginBottomMm;
+  late double _customMarginLeftMm;
+  late String _customPageRange;
   int? _resolvedTotalPages;
   bool _collate = true;
-
-  static const _supportedPaperSizes = [
-    'iso_a4_210x297mm',
-    'iso_a3_297x420mm',
-    'iso_a5_148x210mm',
-    'na_letter_8.5x11in',
-    'na_legal_8.5x14in',
-    'na_tabloid_11x17in',
-    'na_index-4x6_4x6in',
-    'na_5x7_5x7in',
-    'roll_58mm_receipt',
-    'roll_80mm_receipt',
-  ];
-
-  String _formatPaperName(String raw) {
-    if (raw.contains('a4')) return 'A4 (210 × 297 mm)';
-    if (raw.contains('a3')) return 'A3 (297 × 420 mm)';
-    if (raw.contains('a5')) return 'A5 (148 × 210 mm)';
-    if (raw.contains('letter')) return 'US Letter (8.5 × 11 in)';
-    if (raw.contains('legal')) return 'US Legal (8.5 × 14 in)';
-    if (raw.contains('tabloid')) return 'Tabloid (11 × 17 in)';
-    if (raw.contains('4x6')) return 'Photo 4 × 6 in (10 × 15 cm)';
-    if (raw.contains('5x7')) return 'Photo 5 × 7 in (13 × 18 cm)';
-    if (raw.contains('58mm')) return '58mm Thermal Receipt';
-    if (raw.contains('80mm')) return '80mm Thermal Receipt';
-    return raw;
-  }
 
   @override
   void initState() {
@@ -91,16 +72,22 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
     final current = ref.read(documentManagerProvider).currentSettings;
     _copies = current.copies;
     _paperSize = current.paperSize;
-    _landscape = current.landscape;
+    _orientation = current.orientation;
+    _landscape =
+        current.orientation == PrintOrientation.landscape || current.landscape;
     _color = current.color;
     _duplexMode = current.duplexMode;
     _scalingMode = current.scalingMode;
     _quality = current.quality;
     _pageSelectionMode = current.pageSelectionMode;
     _pagesPerSheet = current.pagesPerSheet;
+    _marginMode = current.marginMode;
+    _customMarginTopMm = current.customMarginTopMm;
+    _customMarginRightMm = current.customMarginRightMm;
+    _customMarginBottomMm = current.customMarginBottomMm;
+    _customMarginLeftMm = current.customMarginLeftMm;
     _resolvedTotalPages = widget.document.pageCount;
-    _pageRangeController = TextEditingController(text: current.customPageRange);
-    _pageRangeController.addListener(_onPageRangeChanged);
+    _customPageRange = current.customPageRange;
     _detectDocumentOrientation();
   }
 
@@ -111,48 +98,118 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
       if (await file.exists()) {
         try {
           final bytes = await file.readAsBytes();
-          final decoded = img.decodeImage(bytes);
-          if (decoded != null && decoded.width > decoded.height) {
-            if (mounted && !_landscape) {
-              setState(() => _landscape = true);
+          final decoder =
+              img.findDecoderForNamedImage(widget.document.filePath) ??
+                  img.findDecoderForData(bytes);
+          final info = decoder?.startDecode(bytes);
+          if (info != null && info.width > info.height) {
+            if (mounted && _orientation == PrintOrientation.auto) {
+              setState(() {
+                _landscape = true;
+                _hasMixedOrientations = false;
+              });
             }
           }
         } catch (_) {}
       }
     } else {
       try {
-        final dims = await UniversalPdfRenderer.instance
-            .getPageDimensions(widget.document.filePath);
-        if (dims != null && dims.width > dims.height) {
-          if (mounted && !_landscape) {
-            setState(() => _landscape = true);
+        final dimsMap = await UniversalPdfRenderer.instance
+            .getAllPageDimensions(widget.document.filePath);
+        if (dimsMap.isEmpty) return;
+
+        var hasPortrait = false;
+        var hasLandscape = false;
+        for (final dims in dimsMap.values) {
+          if (dims.width > dims.height + 1.0) {
+            hasLandscape = true;
+          } else {
+            hasPortrait = true;
           }
+        }
+        if (mounted) {
+          setState(() {
+            _hasMixedOrientations = hasPortrait && hasLandscape;
+            if (_orientation == PrintOrientation.auto) {
+              // Only display Landscape if every page is landscape; mixed docs
+              // preserve each page's own orientation in Auto mode.
+              _landscape = hasLandscape && !hasPortrait;
+            }
+          });
         }
       } catch (_) {}
     }
   }
 
-  void _onPageRangeChanged() {
-    setState(() {});
+  PrintSettingsDraft _buildDraft(int totalPages) {
+    return PrintSettingsDraft(
+      copies: _copies,
+      collate: _collate,
+      paperSize: _paperSize,
+      landscape: _landscape,
+      orientation: _orientation,
+      hasMixedOrientations: _hasMixedOrientations,
+      color: _color,
+      duplexMode: _duplexMode,
+      scalingMode: _scalingMode,
+      quality: _quality,
+      pageSelectionMode: _pageSelectionMode,
+      customPageRange: _customPageRange.trim(),
+      pagesPerSheet: _pagesPerSheet,
+      totalPages: totalPages,
+      marginMode: _marginMode,
+      customMarginTopMm: _customMarginTopMm,
+      customMarginRightMm: _customMarginRightMm,
+      customMarginBottomMm: _customMarginBottomMm,
+      customMarginLeftMm: _customMarginLeftMm,
+    );
   }
 
-  @override
-  void dispose() {
-    _pageRangeController.removeListener(_onPageRangeChanged);
-    _pageRangeController.dispose();
-    super.dispose();
+  Future<void> _openSettingsMenu(
+    BuildContext context,
+    bool isDark,
+    int totalPages,
+  ) async {
+    final draft = _buildDraft(totalPages);
+    await PrintSettingsMenuDialog.show(
+      context,
+      draft: draft,
+      onDraftChanged: () {
+        if (!mounted) return;
+        setState(() {
+          _copies = draft.copies;
+          _collate = draft.collate;
+          _paperSize = draft.paperSize;
+          _orientation = draft.orientation;
+          _landscape = draft.orientation == PrintOrientation.landscape ||
+              (draft.orientation == PrintOrientation.auto && draft.landscape);
+          _color = draft.color;
+          _duplexMode = draft.duplexMode;
+          _scalingMode = draft.scalingMode;
+          _quality = draft.quality;
+          _pageSelectionMode = draft.pageSelectionMode;
+          _pagesPerSheet = draft.pagesPerSheet;
+          _marginMode = draft.marginMode;
+          _customMarginTopMm = draft.customMarginTopMm;
+          _customMarginRightMm = draft.customMarginRightMm;
+          _customMarginBottomMm = draft.customMarginBottomMm;
+          _customMarginLeftMm = draft.customMarginLeftMm;
+          _customPageRange = draft.customPageRange.trim();
+        });
+      },
+      onSaveAsDefault: () => _saveSettingsAsDefault(context, isDark),
+    );
   }
 
-  String get _advancedSummary {
-    final pageStr = _pageSelectionMode == PageSelectionMode.all
-        ? 'All pages'
-        : (_pageSelectionMode == PageSelectionMode.oddOnly
-            ? 'Odd only'
-            : (_pageSelectionMode == PageSelectionMode.evenOnly
-                ? 'Even only'
-                : 'Custom pages'));
-    final duplexStr = _duplexMode == DuplexMode.oneSided ? '1-Sided' : 'Duplex';
-    return '$pageStr · $duplexStr · ${_pagesPerSheet.displayName} · ${_quality.displayName}';
+  Future<void> _pickPrinter(PrinterRegistryState printerState) async {
+    final picked = await PrinterPickerBottomSheet.show(
+      context,
+      printerState: printerState,
+      selectedPrinter: printerState.selectedPrinter,
+    );
+    if (picked != null && mounted) {
+      ref.read(printerRegistryProvider.notifier).selectPrinter(picked);
+    }
   }
 
   @override
@@ -162,1045 +219,457 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
     final printerState = ref.watch(printerRegistryProvider);
     final selectedPrinter = printerState.selectedPrinter;
     final totalPages = _resolvedTotalPages ?? widget.document.pageCount ?? 1;
+    final draft = _buildDraft(totalPages);
 
-    return Material(
-      color: theme.scaffoldBackgroundColor,
-      shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        side: BorderSide(
-          color: isDark ? const Color(0xFF333333) : const Color(0xFFE0E0E0),
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      backgroundColor: theme.scaffoldBackgroundColor,
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Back',
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(),
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          padding: EdgeInsets.only(
-            top: 12,
-            left: 16,
-            right: 16,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 12,
-          ),
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.94,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Top drag pill
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    color: isDark ? Colors.white24 : Colors.black26,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
+        titleSpacing: 4,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Print Preview',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              widget.document.name,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w400,
+                color:
+                    isDark ? const Color(0xFF9E9E9E) : const Color(0xFF666666),
               ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Export PDF',
+            icon: const Icon(Icons.download_outlined),
+            onPressed: () => _handleExportPdf(context),
+          ),
+          IconButton(
+            tooltip: 'Print Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _openSettingsMenu(context, isDark, totalPages),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final previewWidget = DocumentPreviewCarousel(
+              document: widget.document,
+              landscape: _landscape,
+              orientation: _orientation,
+              scalingMode: _scalingMode,
+              paperSize: _paperSize,
+              pagesPerSheet: _pagesPerSheet,
+              pageSelectionMode: _pageSelectionMode,
+              customPageRange: _customPageRange.trim(),
+              marginMode: _marginMode,
+              customMarginTopMm: _customMarginTopMm,
+              customMarginRightMm: _customMarginRightMm,
+              customMarginBottomMm: _customMarginBottomMm,
+              customMarginLeftMm: _customMarginLeftMm,
+              heroHorizontal: true,
+              color: _color,
+              onPageCountResolved: (count) {
+                if (mounted && _resolvedTotalPages != count) {
+                  setState(() => _resolvedTotalPages = count);
+                }
+              },
+            );
 
-              // Modal Header
-              Row(
+            final printerBanner = _buildPrinterBanner(
+              context,
+              isDark: isDark,
+              printerState: printerState,
+              selectedPrinter: selectedPrinter,
+            );
+            final summaryBanner = _buildSettingsSummaryBanner(
+              context,
+              isDark: isDark,
+              draft: draft,
+              totalPages: totalPages,
+            );
+
+            // Responsive split-pane in landscape or wide compact screens prevents vertical overflow.
+            final useSplitPane = constraints.maxWidth >= 520 &&
+                (constraints.maxWidth > constraints.maxHeight ||
+                    constraints.maxHeight < 460);
+
+            if (useSplitPane) {
+              final leftPaneWidth =
+                  (constraints.maxWidth * 0.43).clamp(240.0, 380.0);
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.print_outlined, size: 22),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Print Options',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 17,
-                          ),
-                        ),
-                        Text(
-                          widget.document.name,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isDark
-                                ? const Color(0xFFBDBDBD)
-                                : const Color(0xFF616161),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
+                  SizedBox(
+                    width: leftPaneWidth,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          printerBanner,
+                          summaryBanner,
+                        ],
+                      ),
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Save Settings as Default',
-                    icon: const Icon(Icons.bookmark_add_outlined, size: 20),
-                    onPressed: () => _saveSettingsAsDefault(context, isDark),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: isDark
+                        ? const Color(0xFF2B2B2B)
+                        : const Color(0xFFE0E0E0),
                   ),
-                  IconButton(
-                    tooltip: 'Export PDF',
-                    icon: const Icon(Icons.download_outlined, size: 20),
-                    onPressed: () => _handleExportPdf(context),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    icon: const Icon(Icons.close, size: 20),
-                    onPressed: () => Navigator.of(context).pop(),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: previewWidget,
+                    ),
                   ),
                 ],
-              ),
-              const Divider(height: 16),
+              );
+            }
 
-              // Main Scrollable Area
-              Expanded(
-                child: ListView(
-                  padding: EdgeInsets.zero,
+            // Guard against ultra-short split-screen portrait heights (< 340dp).
+            if (constraints.maxHeight < 340) {
+              return SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Document Preview Card - height 224 perfectly accommodates 175px sheet + 36px controls + spacing with ZERO overflow
-                    Container(
-                      height: 224,
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF1E1E1E)
-                            : const Color(0xFFF8F9FA),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: isDark
-                              ? const Color(0xFF333333)
-                              : const Color(0xFFE9ECEF),
-                        ),
-                      ),
-                      child: Center(
-                        child: DocumentPreviewCarousel(
-                          document: widget.document,
-                          landscape: _landscape,
-                          scalingMode: _scalingMode,
-                          paperSize: _paperSize,
-                          pagesPerSheet: _pagesPerSheet,
-                          pageSelectionMode: _pageSelectionMode,
-                          customPageRange: _pageRangeController.text,
-                          compact: true,
-                          onPageCountResolved: (count) {
-                            if (_resolvedTotalPages != count) {
-                              setState(() {
-                                _resolvedTotalPages = count;
-                              });
-                            }
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Destination Printer Card
-                    _buildPrinterSelectorCard(
-                      context,
-                      isDark,
-                      selectedPrinter,
-                      printerState,
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Primary Settings Card (The ONLY necessary settings unhidden)
-                    _buildPrimarySettingsCard(
-                      context,
-                      isDark,
-                      selectedPrinter,
-                      printerState,
-                    ),
-                    const SizedBox(height: 10),
-
-                    // Advanced Settings Accordion
-                    _buildAdvancedSettingsCard(
-                      context,
-                      isDark,
-                      totalPages,
-                      theme,
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 8),
-              // Bottom Prominent Print Now Action
-              _buildBottomAction(
-                context,
-                isDark,
-                selectedPrinter,
-                totalPages,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPrinterSelectorCard(
-    BuildContext context,
-    bool isDark,
-    PrinterDevice? selectedPrinter,
-    PrinterRegistryState printerState,
-  ) {
-    final isUsb = selectedPrinter?.connectionType == PrinterConnectionType.usb;
-    final isVirtual = selectedPrinter?.id == 'save-as-pdf-virtual';
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF8F9FA),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark ? const Color(0xFF333333) : const Color(0xFFE0E0E0),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF2C2C2E)
-                      : const Color(0xFFE9ECEF),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(
-                  isVirtual
-                      ? Icons.download_rounded
-                      : (isUsb ? Icons.usb_rounded : Icons.wifi_rounded),
-                  size: 18,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: selectedPrinter?.id,
-                    isDense: true,
-                    isExpanded: true,
-                    hint: const Text(
-                      'Select a destination printer...',
-                      style: TextStyle(fontSize: 13),
-                    ),
-                    items: [
-                      DropdownMenuItem<String>(
-                        value: PrinterRegistryNotifier.saveAsPdfPrinter.id,
-                        child: const Row(
-                          children: [
-                            Icon(Icons.download_rounded, size: 16),
-                            SizedBox(width: 8),
-                            Text(
-                              'Save as PDF (Device Storage)',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      ...printerState.savedPrinters.map((p) {
-                        final pUsb =
-                            p.connectionType == PrinterConnectionType.usb;
-                        return DropdownMenuItem<String>(
-                          value: p.id,
-                          child: Row(
-                            children: [
-                              Icon(
-                                pUsb ? Icons.usb_rounded : Icons.wifi_rounded,
-                                size: 16,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  '${p.name} (${pUsb ? "USB OTG" : "Wi-Fi"})',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                      ...printerState.usbPrinters
-                          .where((u) => !printerState.savedPrinters.any((sp) =>
-                              sp.vendorId == u.vendorId &&
-                              sp.productId == u.productId))
-                          .map((u) {
-                        final p = u.toPrinterDevice();
-                        return DropdownMenuItem<String>(
-                          value: p.id,
-                          child: Row(
-                            children: [
-                              const Icon(Icons.usb_rounded, size: 16),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  '${p.name} (USB OTG)',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                      ...printerState.discoveredPrinters
-                          .where((dp) =>
-                              dp.connectionType ==
-                                  PrinterConnectionType.network &&
-                              !printerState.savedPrinters
-                                  .any((sp) => sp.id == dp.id))
-                          .map((p) {
-                        return DropdownMenuItem<String>(
-                          value: p.id,
-                          child: Row(
-                            children: [
-                              const Icon(Icons.wifi_rounded, size: 16),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  '${p.name} (Wi-Fi)',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                    ],
-                    onChanged: (printerId) {
-                      if (printerId == null) return;
-                      if (printerId ==
-                          PrinterRegistryNotifier.saveAsPdfPrinter.id) {
-                        ref
-                            .read(printerRegistryProvider.notifier)
-                            .selectPrinter(
-                                PrinterRegistryNotifier.saveAsPdfPrinter);
-                        return;
-                      }
-                      final allPrinters = [
-                        ...printerState.savedPrinters,
-                        ...printerState.usbPrinters
-                            .map((u) => u.toPrinterDevice()),
-                        ...printerState.discoveredPrinters,
-                      ];
-                      final matches =
-                          allPrinters.where((p) => p.id == printerId);
-                      if (matches.isNotEmpty) {
-                        ref
-                            .read(printerRegistryProvider.notifier)
-                            .selectPrinter(matches.first);
-                      }
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (selectedPrinter != null &&
-              selectedPrinter.id != 'save-as-pdf-virtual') ...[
-            Builder(builder: (context) {
-              final matchedDriver =
-                  PrinterDriverRegistry.resolveDriver(selectedPrinter);
-              if (matchedDriver == null) {
-                return const SizedBox.shrink();
-              }
-              return Padding(
-                padding: const EdgeInsets.only(top: 6, left: 42),
-                child: Row(
-                  children: [
-                    const Icon(Icons.verified_outlined,
-                        size: 13, color: Colors.green),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        'Engine: ${matchedDriver.displayName}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isDark
-                              ? const Color(0xFF81C784)
-                              : const Color(0xFF2E7D32),
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                    printerBanner,
+                    summaryBanner,
+                    SizedBox(
+                      height: 240,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: previewWidget,
                       ),
                     ),
                   ],
                 ),
               );
-            }),
-            if (printerState.capabilitiesMap[selectedPrinter.id]?.markerSupplies
-                    .isNotEmpty ??
-                false) ...[
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(left: 42),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: printerState
-                      .capabilitiesMap[selectedPrinter.id]!.markerSupplies
-                      .map((s) {
-                    final color = Color(int.parse(
-                            s.colorHex.replaceFirst('#', '').padLeft(6, '0'),
-                            radix: 16) |
-                        0xFF000000);
-                    final percent = s.levelPercent.clamp(0, 100);
+            }
 
-                    return Tooltip(
-                      message: '${s.name}: $percent%',
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                printerBanner,
+                summaryBanner,
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: previewWidget,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPrinterBanner(
+    BuildContext context, {
+    required bool isDark,
+    required PrinterRegistryState printerState,
+    required PrinterDevice? selectedPrinter,
+  }) {
+    final isUsb = selectedPrinter?.connectionType == PrinterConnectionType.usb;
+    final isVirtual = selectedPrinter?.id == 'save-as-pdf-virtual';
+    final matchedDriver = selectedPrinter != null && !isVirtual
+        ? PrinterDriverRegistry.resolveDriver(selectedPrinter)
+        : null;
+    final supplies = selectedPrinter != null
+        ? (printerState.capabilitiesMap[selectedPrinter.id]?.markerSupplies ??
+            const [])
+        : const [];
+
+    final String subtitleText;
+    if (selectedPrinter == null) {
+      subtitleText = 'Tap to select a printer';
+    } else if (isVirtual) {
+      subtitleText = 'Export to device storage';
+    } else if (matchedDriver != null) {
+      subtitleText =
+          '${isUsb ? "USB OTG" : "Wi-Fi"} · ${matchedDriver.displayName}';
+    } else {
+      subtitleText = isUsb ? 'USB OTG Printer' : 'Wi-Fi / IPP Printer';
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF151515) : const Color(0xFFF5F5F5),
+        border: Border(
+          bottom: BorderSide(
+            color: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFE0E0E0),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () => _pickPrinter(printerState),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF252525)
+                            : const Color(0xFFE6E6E6),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        selectedPrinter == null
+                            ? Icons.print_outlined
+                            : (isVirtual
+                                ? Icons.download_rounded
+                                : (isUsb
+                                    ? Icons.usb_rounded
+                                    : Icons.wifi_rounded)),
+                        size: 22,
+                        color: isDark ? Colors.white : Colors.black,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: color,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: isDark ? Colors.white54 : Colors.black26,
-                                width: 0.5,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          SizedBox(
-                            width: 24,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: LinearProgressIndicator(
-                                value: percent / 100.0,
-                                backgroundColor:
-                                    isDark ? Colors.white12 : Colors.black12,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  color == Colors.black && isDark
-                                      ? Colors.white70
-                                      : color,
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  selectedPrinter == null
+                                      ? 'Not selected'
+                                      : (isVirtual
+                                          ? 'Save as PDF'
+                                          : selectedPrinter.name),
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                minHeight: 4,
                               ),
-                            ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 18,
+                                color: isDark
+                                    ? const Color(0xFFAAAAAA)
+                                    : const Color(0xFF666666),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 3),
+                          const SizedBox(height: 2),
                           Text(
-                            '$percent%',
+                            subtitleText,
                             style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 11.5,
                               color: isDark
-                                  ? const Color(0xFFBDBDBD)
-                                  : const Color(0xFF616161),
+                                  ? const Color(0xFF9E9E9E)
+                                  : const Color(0xFF666666),
                             ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
+                          if (supplies.isNotEmpty) ...[
+                            const SizedBox(height: 5),
+                            Wrap(
+                              spacing: 6,
+                              children: supplies.map((s) {
+                                final color = Color(
+                                  int.parse(
+                                        s.colorHex
+                                            .replaceFirst('#', '')
+                                            .padLeft(6, '0'),
+                                        radix: 16,
+                                      ) |
+                                      0xFF000000,
+                                );
+                                return Tooltip(
+                                  message:
+                                      '${s.name}: ${s.levelPercent.clamp(0, 100)}%',
+                                  child: Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: isDark
+                                            ? Colors.white54
+                                            : Colors.black26,
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ],
                         ],
                       ),
-                    );
-                  }).toList(),
-                ),
-              ),
-            ],
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPrimarySettingsCard(
-    BuildContext context,
-    bool isDark,
-    PrinterDevice? selectedPrinter,
-    PrinterRegistryState printerState,
-  ) {
-    final printerCaps = selectedPrinter != null
-        ? printerState.capabilitiesMap[selectedPrinter.id]
-        : null;
-    final isMonoOnly = printerCaps != null && !printerCaps.supportsColor;
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF8F9FA),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark ? const Color(0xFF333333) : const Color(0xFFE0E0E0),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Row 1: Copies Counter
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.content_copy_outlined, size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Copies',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  IconButton.outlined(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.remove, size: 16),
-                    onPressed:
-                        _copies > 1 ? () => setState(() => _copies--) : null,
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Text(
-                      '$_copies',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                    ),
-                  ),
-                  IconButton.outlined(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.add, size: 16),
-                    onPressed: () => setState(() => _copies++),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Divider(height: 18),
-
-          // Row 2: Paper Size (Dedicated full-width row - zero horizontal squishing/overflow)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.description_outlined, size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Paper Size',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              DropdownButtonFormField<String>(
-                initialValue: _paperSize,
-                isDense: true,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                ),
-                items: _supportedPaperSizes.map((s) {
-                  return DropdownMenuItem(
-                    value: s,
-                    child: Text(
-                      _formatPaperName(s),
-                      style: const TextStyle(fontSize: 13),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: (val) {
-                  if (val != null) setState(() => _paperSize = val);
-                },
-              ),
-            ],
-          ),
-          const Divider(height: 18),
-
-          // Row 3: Orientation (Clean dedicated row - zero text wrapping)
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.screen_rotation_outlined, size: 18),
-                  SizedBox(width: 8),
-                  Text(
-                    'Orientation',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                  ),
-                ],
-              ),
-              SegmentedButton<bool>(
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                ),
-                segments: const [
-                  ButtonSegment(
-                    value: false,
-                    label: Text(
-                      'Portrait',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: true,
-                    label: Text(
-                      'Landscape',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-                selected: {_landscape},
-                onSelectionChanged: (val) =>
-                    setState(() => _landscape = val.first),
-              ),
-            ],
-          ),
-          const Divider(height: 18),
-
-          // Row 4: Color vs Monochrome
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.palette_outlined, size: 18),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Color Mode',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, fontSize: 14),
-                      ),
-                      if (isMonoOnly)
-                        const Text(
-                          'Printer is monochrome only',
-                          style:
-                              TextStyle(fontSize: 11, color: Color(0xFF888888)),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-              if (isMonoOnly)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF2C2C2E)
-                        : const Color(0xFFE9ECEF),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    'B&W Only',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                )
-              else
-                SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  style: SegmentedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                  ),
-                  segments: const [
-                    ButtonSegment(
-                      value: false,
-                      label: Text('B&W',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600)),
-                    ),
-                    ButtonSegment(
-                      value: true,
-                      label: Text('Color',
-                          style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600)),
                     ),
                   ],
-                  selected: {_color},
-                  onSelectionChanged: (val) =>
-                      setState(() => _color = val.first),
                 ),
-            ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => _executePrint(context, isDark, selectedPrinter),
+            child: Text(
+              isVirtual ? 'SAVE PDF' : 'PRINT',
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.7,
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildAdvancedSettingsCard(
-    BuildContext context,
-    bool isDark,
-    int totalPages,
-    ThemeData theme,
-  ) {
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF8F9FA),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark ? const Color(0xFF333333) : const Color(0xFFE0E0E0),
+  Widget _buildSettingsSummaryBanner(
+    BuildContext context, {
+    required bool isDark,
+    required PrintSettingsDraft draft,
+    required int totalPages,
+  }) {
+    final textColor =
+        isDark ? const Color(0xFFE0E0E0) : const Color(0xFF222222);
+    final mutedColor =
+        isDark ? const Color(0xFF9E9E9E) : const Color(0xFF666666);
+
+    final line1 =
+        '${PrintSettingsDraft.shortPaperName(_paperSize)} | ${draft.qualityShortLabel} | ${draft.orientationShortLabel} | ${_color ? "Color" : "B&W"}';
+    final marginSuffix = _marginMode == MarginMode.standard
+        ? ''
+        : ' | ${draft.marginsShortLabel}';
+    final line2 =
+        '${draft.scalingShortLabel} | ${draft.multiPageSummary} | ${draft.duplexSummary}$marginSuffix';
+    final line3 =
+        'Copies: $_copies${_copies > 1 ? (_collate ? " (Collated)" : " (Grouped)") : ""} | ${draft.pagesSummary}';
+
+    return InkWell(
+      onTap: () => _openSettingsMenu(context, isDark, totalPages),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFE8E8E8),
+            ),
+          ),
         ),
-      ),
-      child: Theme(
-        data: theme.copyWith(dividerColor: Colors.transparent),
-        child: ExpansionTile(
-          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-          childrenPadding:
-              const EdgeInsets.only(left: 14, right: 14, bottom: 14),
-          leading: const Icon(Icons.tune_rounded, size: 20),
-          title: const Text(
-            'Advanced Settings',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-          ),
-          subtitle: Text(
-            _advancedSummary,
-            style: TextStyle(
-              fontSize: 11,
-              color: isDark ? const Color(0xFF9E9E9E) : const Color(0xFF757575),
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+        child: Row(
           children: [
-            const Divider(height: 1),
-            const SizedBox(height: 12),
-
-            // Advanced 1: Pages to Print Filter (Full width dropdown)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    line1,
+                    style: TextStyle(fontSize: 13, color: textColor),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    line2,
+                    style: TextStyle(fontSize: 13, color: textColor),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    line3,
+                    style: TextStyle(fontSize: 13, color: textColor),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'Pages to Print',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
+                Icon(Icons.tune_rounded, size: 18, color: mutedColor),
+                const SizedBox(height: 2),
                 Text(
-                  '$totalPages ${totalPages == 1 ? "page" : "pages"} total',
+                  'Edit',
                   style: TextStyle(
-                    fontSize: 11,
-                    color: isDark
-                        ? const Color(0xFF9E9E9E)
-                        : const Color(0xFF757575),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: mutedColor,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            DropdownButtonFormField<PageSelectionMode>(
-              initialValue: _pageSelectionMode,
-              isDense: true,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              ),
-              items: [
-                DropdownMenuItem(
-                  value: PageSelectionMode.all,
-                  child: Text('All Pages (1 to $totalPages)'),
-                ),
-                const DropdownMenuItem(
-                  value: PageSelectionMode.oddOnly,
-                  child: Text('Odd Pages Only'),
-                ),
-                const DropdownMenuItem(
-                  value: PageSelectionMode.evenOnly,
-                  child: Text('Even Pages Only'),
-                ),
-                const DropdownMenuItem(
-                  value: PageSelectionMode.custom,
-                  child: Text('Custom Page Range...'),
-                ),
-              ],
-              onChanged: (val) {
-                if (val != null) setState(() => _pageSelectionMode = val);
-              },
-            ),
-            if (_pageSelectionMode == PageSelectionMode.custom) ...[
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _pageRangeController,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  labelText: 'Custom Range (e.g. 1-15, 18-19)',
-                  hintText: 'e.g. 1-3, 5, 8-10',
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                ),
-                keyboardType: TextInputType.text,
-              ),
-            ],
-            const SizedBox(height: 14),
-
-            // Advanced 2: Two-Sided Printing (Duplex with showSelectedIcon: false)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Two-Sided (Duplex)',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.info_outline, size: 18),
-                  tooltip: 'Duplex Flip Guide',
-                  onPressed: () => DuplexInfoDialog.show(context),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<DuplexMode>(
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                ),
-                segments: const [
-                  ButtonSegment(
-                    value: DuplexMode.oneSided,
-                    label: Text('1-Sided',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                  ButtonSegment(
-                    value: DuplexMode.longEdge,
-                    label: Text('Long Edge',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                  ButtonSegment(
-                    value: DuplexMode.shortEdge,
-                    label: Text('Short Edge',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                ],
-                selected: {_duplexMode},
-                onSelectionChanged: (val) =>
-                    setState(() => _duplexMode = val.first),
-              ),
-            ),
-            const SizedBox(height: 14),
-
-            // Advanced 3: Pages Per Sheet (N-Up Layout with showSelectedIcon: false)
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Pages Per Sheet (N-Up Layout)',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-              ),
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<PagesPerSheet>(
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                ),
-                segments: const [
-                  ButtonSegment(
-                    value: PagesPerSheet.one,
-                    label: Text('1-Up',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                  ButtonSegment(
-                    value: PagesPerSheet.two,
-                    label: Text('2-Up',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                  ButtonSegment(
-                    value: PagesPerSheet.four,
-                    label: Text('4-Up',
-                        style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w600)),
-                  ),
-                ],
-                selected: {_pagesPerSheet},
-                onSelectionChanged: (val) =>
-                    setState(() => _pagesPerSheet = val.first),
-              ),
-            ),
-            const SizedBox(height: 14),
-
-            // Advanced 4: Page Scaling (Full width dropdown)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Page Scaling',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<ScalingMode>(
-                  initialValue: _scalingMode,
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: ScalingMode.values.map((s) {
-                    return DropdownMenuItem(
-                      value: s,
-                      child: Text(
-                        s.displayName,
-                        style: const TextStyle(fontSize: 12),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val != null) setState(() => _scalingMode = val);
-                  },
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            // Advanced 5: Print Quality (Full width dropdown)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Print Quality',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<PrintQuality>(
-                  initialValue: _quality,
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: PrintQuality.values.map((q) {
-                    return DropdownMenuItem(
-                      value: q,
-                      child: Text(
-                        q.displayName,
-                        style: const TextStyle(fontSize: 12),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val != null) setState(() => _quality = val);
-                  },
-                ),
-              ],
-            ),
-
-            // Advanced 6: Collate Copies Toggle
-            if (_copies > 1) ...[
-              const SizedBox(height: 10),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Collate Copies',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                subtitle: Text(
-                  _collate
-                      ? 'Sets: (1, 2, 3), (1, 2, 3)'
-                      : 'Grouped: (1, 1), (2, 2), (3, 3)',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark
-                        ? const Color(0xFF9E9E9E)
-                        : const Color(0xFF757575),
-                  ),
-                ),
-                value: _collate,
-                onChanged: (val) => setState(() => _collate = val),
-              ),
-            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBottomAction(
-    BuildContext context,
-    bool isDark,
-    PrinterDevice? selectedPrinter,
-    int totalPages,
-  ) {
-    final isVirtual = selectedPrinter?.id == 'save-as-pdf-virtual';
-    final buttonLabel = isVirtual
-        ? 'Save as PDF'
-        : (selectedPrinter == null
-            ? 'Select a Printer to Print'
-            : 'Print Now • $_copies ${_copies > 1 ? "Copies" : "Copy"} ($totalPages ${totalPages > 1 ? "Pages" : "Page"})');
-
-    return SizedBox(
-      width: double.infinity,
-      height: 48,
-      child: FilledButton.icon(
-        style: FilledButton.styleFrom(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        icon: Icon(
-          isVirtual
-              ? Icons.download_rounded
-              : (selectedPrinter == null
-                  ? Icons.print_disabled_outlined
-                  : Icons.print_rounded),
-          size: 20,
-        ),
-        label: Text(
-          buttonLabel,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-          overflow: TextOverflow.ellipsis,
-        ),
-        onPressed: () => _executePrint(context, isDark, selectedPrinter),
-      ),
-    );
-  }
-
-  void _saveSettingsAsDefault(BuildContext context, bool isDark) {
-    final newSettings = PrintSettings(
+  PrintSettings _buildCurrentPrintSettings() {
+    return PrintSettings(
       copies: _copies,
       paperSize: _paperSize,
-      landscape: _landscape,
+      landscape: _orientation == PrintOrientation.landscape ||
+          (_orientation == PrintOrientation.auto && _landscape),
+      orientation: _orientation,
       color: _color,
       duplex: _duplexMode != DuplexMode.oneSided,
       duplexMode: _duplexMode,
       scalingMode: _scalingMode,
       quality: _quality,
       pageSelectionMode: _pageSelectionMode,
-      customPageRange: _pageRangeController.text.trim(),
+      customPageRange: _customPageRange.trim(),
       pagesPerSheet: _pagesPerSheet,
+      marginMode: _marginMode,
+      customMarginTopMm: _customMarginTopMm,
+      customMarginRightMm: _customMarginRightMm,
+      customMarginBottomMm: _customMarginBottomMm,
+      customMarginLeftMm: _customMarginLeftMm,
     );
+  }
+
+  void _saveSettingsAsDefault(BuildContext context, bool isDark) {
+    final newSettings = _buildCurrentPrintSettings();
     ref.read(documentManagerProvider.notifier).updateSettings(newSettings);
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1236,6 +705,7 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
 
     final isUsb = targetPrinter.connectionType == PrinterConnectionType.usb;
     final jobId = 'job-${DateTime.now().millisecondsSinceEpoch}';
+    final resolvedPages = _resolvedTotalPages ?? widget.document.pageCount ?? 1;
 
     // Enqueue print job into the Print Queue
     final printJob = PrintJob(
@@ -1246,7 +716,7 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
       printerName: targetPrinter.name,
       createdAt: DateTime.now(),
       copies: _copies,
-      pageCount: widget.document.pageCount ?? 1,
+      pageCount: resolvedPages,
       message: isUsb
           ? 'Rasterizing & transmitting to USB...'
           : 'Transmitting (${_quality.name.toUpperCase()}) via IPP...',
@@ -1271,19 +741,7 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
       ),
     );
 
-    final settings = PrintSettings(
-      copies: _copies,
-      paperSize: _paperSize,
-      landscape: _landscape,
-      color: _color,
-      duplex: _duplexMode != DuplexMode.oneSided,
-      duplexMode: _duplexMode,
-      scalingMode: _scalingMode,
-      quality: _quality,
-      pageSelectionMode: _pageSelectionMode,
-      customPageRange: _pageRangeController.text.trim(),
-      pagesPerSheet: _pagesPerSheet,
-    );
+    final settings = _buildCurrentPrintSettings();
 
     // If USB printer, execute transmission directly
     if (isUsb) {
@@ -1296,11 +754,12 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
                             u.vendorId == targetPrinter.vendorId &&
                             u.productId == targetPrinter.productId) ||
                         'usb-${u.deviceId}' == targetPrinter.id ||
-                        targetPrinter.id
-                            .contains(u.vendorId.toRadixString(16))),
+                        (targetPrinter.vendorId == null &&
+                            targetPrinter.id
+                                .contains(u.vendorId.toRadixString(16)))),
                 orElse: () => null,
               ) ??
-          (usbPrinters.isNotEmpty
+          ((targetPrinter.vendorId == null && usbPrinters.isNotEmpty)
               ? usbPrinters.first
               : UsbPrinterDevice.fromPrinterDevice(targetPrinter));
 
@@ -1365,15 +824,49 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
         }
 
         final supportsPdf = caps.documentFormats.contains('application/pdf');
+        final supportsPwg = caps.documentFormats.contains('image/pwg-raster');
+        final supportsUrf = caps.documentFormats.contains('image/urf');
+        final needsRasterTransform =
+            _pageSelectionMode != PageSelectionMode.all ||
+                _pagesPerSheet != PagesPerSheet.one ||
+                _scalingMode != ScalingMode.fitPrintableArea ||
+                _marginMode != MarginMode.standard ||
+                _orientation != PrintOrientation.auto ||
+                !_color ||
+                _landscape;
+        final canDirectPdf = supportsPdf &&
+            widget.document.mimeType.contains('pdf') &&
+            (!needsRasterTransform || (!supportsPwg && !supportsUrf));
+
         final List<int> jobBytes;
         final String submitMime;
+        var submitSettings = settings;
+        final effectiveTotalPages =
+            _resolvedTotalPages ?? widget.document.pageCount ?? 1;
+        if (submitSettings.duplex &&
+            effectiveTotalPages <= 1 &&
+            _pagesPerSheet == PagesPerSheet.one) {
+          submitSettings = submitSettings.copyWith(
+            duplex: false,
+            duplexMode: DuplexMode.oneSided,
+          );
+        }
 
-        if (supportsPdf &&
-            _pageSelectionMode == PageSelectionMode.all &&
-            _pagesPerSheet == PagesPerSheet.one &&
-            widget.document.mimeType.contains('pdf')) {
-          // Direct PDF submission
-          jobBytes = await docFile.readAsBytes();
+        if (canDirectPdf) {
+          // Direct PDF submission; transform PDF bytes structurally if layout settings override defaults
+          final rawPdf = await docFile.readAsBytes();
+          List<int> resolvedBytes = rawPdf;
+          if (needsRasterTransform) {
+            try {
+              resolvedBytes =
+                  PureDartPdfMerger.transformPdfBytes(rawPdf, submitSettings);
+              // Orientation/layout is now baked into the PDF MediaBox.
+              submitSettings = submitSettings.copyWith(landscape: false);
+            } catch (_) {
+              resolvedBytes = rawPdf;
+            }
+          }
+          jobBytes = resolvedBytes;
           submitMime = 'application/pdf';
         } else {
           // Rasterized submission (PWG-Raster or PCL)
@@ -1386,7 +879,7 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
           final rasterBytes = await rasterEngine.rasterizeDocument(
             filePath: widget.document.filePath,
             mimeType: widget.document.mimeType,
-            settings: settings,
+            settings: submitSettings,
             device: targetPrinter,
             jobName: widget.document.name,
             onProgress: (current, total) {
@@ -1398,9 +891,6 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
               );
             },
           );
-
-          final supportsPwg = caps.documentFormats.contains('image/pwg-raster');
-          final supportsUrf = caps.documentFormats.contains('image/urf');
 
           if (supportsPwg) {
             submitMime = 'image/pwg-raster';
@@ -1423,6 +913,7 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
           mimeType: submitMime,
           documentBytes: jobBytes,
           copies: _copies,
+          settings: submitSettings,
         );
 
         printQueueNotifier.updateJobStatus(
@@ -1445,12 +936,16 @@ class _PrintSettingsModalState extends ConsumerState<PrintSettingsModal> {
     const exporter = FileExporterService();
 
     try {
-      final savedPath = await exporter.exportDocument(widget.document);
+      final savedPath = await exporter.exportDocument(
+        widget.document,
+        printSettings: _buildCurrentPrintSettings(),
+      );
       if (savedPath != null && context.mounted) {
         Navigator.of(context).pop();
+        final decodedName = Uri.decodeComponent(savedPath.split('/').last);
         final displayPath = savedPath.contains('/BurePrint/')
-            ? 'BurePrint/${savedPath.split('/').last}'
-            : savedPath;
+            ? 'BurePrint/$decodedName'
+            : decodedName;
 
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

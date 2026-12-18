@@ -43,6 +43,7 @@ class UsbPrinterDevice {
         0x4017 => 'HP LaserJet P1505n',
         0x4117 => 'HP LaserJet 1018',
         0x2B17 => 'HP LaserJet 1020',
+        0x5617 || 0x5717 => 'HP LaserJet M1120 MFP',
         _ => 'HP Printer ($vendorId:$productId)',
       };
     }
@@ -54,24 +55,59 @@ class UsbPrinterDevice {
         0x26DA => 'Canon LBP3010/LBP3018 (CAPT)',
         0x26E0 => 'Canon LBP3100/LBP3108 (CAPT)',
         0x26ED => 'Canon LBP6000/LBP6018 (CAPT)',
-        _ => 'Canon USB Device ($vendorId:$productId)',
+        _ => 'Canon USB Printer ($vendorId:$productId)',
       };
     }
     if (vendorId == 0x04B8) {
-      // Epson (1208 in decimal)
       return 'Epson USB Printer ($vendorId:$productId)';
     }
     if (vendorId == 0x04E8) {
-      // Samsung (1256 in decimal)
       return 'Samsung Laser Printer ($vendorId:$productId)';
     }
     if (vendorId == 0x04F9) {
-      // Brother (1273 in decimal)
       return 'Brother USB Printer ($vendorId:$productId)';
     }
     if (vendorId == 0x0A5F) {
-      // Zebra (2655 in decimal)
       return 'Zebra Thermal Label Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x0924) {
+      return 'Xerox USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x043D) {
+      return 'Lexmark USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x0482) {
+      return 'Kyocera USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x05CA) {
+      return 'Ricoh USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x132B) {
+      return 'Konica Minolta USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x413C) {
+      return 'Dell USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x06BC) {
+      return 'OKI USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x04DD) {
+      return 'Sharp USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x08A6) {
+      return 'Toshiba USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x232B) {
+      return 'Pantum USB Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x1203) {
+      return 'TSC Thermal Label Printer ($vendorId:$productId)';
+    }
+    if (vendorId == 0x1504 ||
+        vendorId == 0x0519 ||
+        vendorId == 0x1D90 ||
+        vendorId == 0x0FE6) {
+      return 'POS Thermal Receipt Printer ($vendorId:$productId)';
     }
     return 'USB Printer ($vendorId:$productId)';
   }

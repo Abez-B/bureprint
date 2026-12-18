@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 
 import '../../core/document/document_pipeline_engine.dart';
 import '../../core/document/office_document_converter.dart';
@@ -14,23 +16,39 @@ class DocumentPreviewCarousel extends StatefulWidget {
     required this.document,
     required this.landscape,
     required this.scalingMode,
+    this.orientation = PrintOrientation.auto,
     this.paperSize = 'iso_a4_210x297mm',
     this.pagesPerSheet = PagesPerSheet.one,
     this.pageSelectionMode = PageSelectionMode.all,
     this.customPageRange = '',
+    this.marginMode = MarginMode.standard,
+    this.customMarginTopMm = 10.0,
+    this.customMarginRightMm = 10.0,
+    this.customMarginBottomMm = 10.0,
+    this.customMarginLeftMm = 10.0,
     this.compact = false,
+    this.heroHorizontal = false,
+    this.color = true,
     this.onPageCountResolved,
     super.key,
   });
 
   final ImportedDocument document;
   final bool landscape;
+  final PrintOrientation orientation;
   final ScalingMode scalingMode;
   final String paperSize;
   final PagesPerSheet pagesPerSheet;
   final PageSelectionMode pageSelectionMode;
   final String customPageRange;
+  final MarginMode marginMode;
+  final double customMarginTopMm;
+  final double customMarginRightMm;
+  final double customMarginBottomMm;
+  final double customMarginLeftMm;
   final bool compact;
+  final bool heroHorizontal;
+  final bool color;
   final ValueChanged<int>? onPageCountResolved;
 
   @override
@@ -44,13 +62,46 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
   List<int> _printablePages = [1];
   // Map of physical page number -> rendered bytes
   final Map<int, Uint8List> _pageCache = {};
+  final Map<int, ({double width, double height})> _pageDimensions = {};
+  final Set<int> _renderingPages = {};
   bool _isLoading = false;
   String? _renderError;
+  PageController? _heroPageController;
 
   @override
   void initState() {
     super.initState();
+    _rawTotalPages = (widget.document.pageCount ?? 1).clamp(1, 999999);
+    _computePrintablePages();
+    if (widget.heroHorizontal) {
+      _heroPageController = PageController(
+        initialPage: 0,
+        viewportFraction: 0.90,
+      );
+    }
     _loadPdfIfNeeded();
+  }
+
+  void _syncHeroController() {
+    if (!widget.heroHorizontal) return;
+    final totalSheets = _calculateTotalSheets();
+    final targetPage = (_currentSheet - 1).clamp(0, totalSheets - 1);
+    _heroPageController ??= PageController(
+      initialPage: targetPage,
+      viewportFraction: 0.90,
+    );
+    if (_heroPageController!.hasClients) {
+      final currentPage = _heroPageController!.page?.round();
+      if (currentPage != targetPage) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _heroPageController != null &&
+              _heroPageController!.hasClients) {
+            _heroPageController!.jumpToPage(targetPage);
+          }
+        });
+      }
+    }
   }
 
   @override
@@ -63,19 +114,33 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
             oldWidget.customPageRange != widget.customPageRange ||
             oldWidget.pagesPerSheet != widget.pagesPerSheet;
     final layoutChanged = oldWidget.landscape != widget.landscape ||
+        oldWidget.orientation != widget.orientation ||
         oldWidget.scalingMode != widget.scalingMode ||
-        oldWidget.paperSize != widget.paperSize;
+        oldWidget.paperSize != widget.paperSize ||
+        oldWidget.color != widget.color ||
+        oldWidget.heroHorizontal != widget.heroHorizontal ||
+        oldWidget.marginMode != widget.marginMode ||
+        oldWidget.customMarginTopMm != widget.customMarginTopMm ||
+        oldWidget.customMarginRightMm != widget.customMarginRightMm ||
+        oldWidget.customMarginBottomMm != widget.customMarginBottomMm ||
+        oldWidget.customMarginLeftMm != widget.customMarginLeftMm;
 
     if (docChanged) {
       _currentSheet = 1;
+      _rawTotalPages = (widget.document.pageCount ?? 1).clamp(1, 999999);
+      _computePrintablePages();
       _pageCache.clear();
+      _pageDimensions.clear();
+      _renderingPages.clear();
+      _syncHeroController();
       _loadPdfIfNeeded();
     } else if (selectionChanged) {
       _computePrintablePages();
       _currentSheet = 1;
+      _syncHeroController();
       _renderCurrentSheetPages();
     } else if (layoutChanged) {
-      setState(() {});
+      _syncHeroController();
     }
   }
 
@@ -98,9 +163,9 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     return (_printablePages.length / n).ceil().clamp(1, 999999);
   }
 
-  List<int> _pagesForCurrentSheet() {
+  List<int> _pagesForSheet(int sheetNumber) {
     final n = widget.pagesPerSheet.count;
-    final startIndex = (_currentSheet - 1) * n;
+    final startIndex = (sheetNumber - 1) * n;
     final pages = <int>[];
     for (int i = 0; i < n; i++) {
       final index = startIndex + i;
@@ -111,18 +176,56 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     return pages;
   }
 
+  List<int> _pagesForCurrentSheet() => _pagesForSheet(_currentSheet);
+
+  bool _isSheetLandscape(List<int> pagesOnSheet) {
+    return switch (widget.orientation) {
+      PrintOrientation.portrait => false,
+      PrintOrientation.landscape => true,
+      PrintOrientation.auto => () {
+          if (pagesOnSheet.isNotEmpty) {
+            final dims = _pageDimensions[pagesOnSheet.first];
+            if (dims != null) {
+              return dims.width > dims.height + 1.0;
+            }
+          }
+          return widget.landscape;
+        }(),
+    };
+  }
+
   Future<void> _loadPdfIfNeeded() async {
     final isPdfOrConvertible = widget.document.mimeType == 'application/pdf' ||
         OfficeDocumentConverter.isConvertibleOfficeDocument(
             widget.document.filePath, widget.document.mimeType);
 
+    final file = File(widget.document.filePath);
     if (!isPdfOrConvertible) {
-      _rawTotalPages = 1;
-      _computePrintablePages();
+      if (await file.exists()) {
+        try {
+          final bytes = await file.readAsBytes();
+          final decoder =
+              img.findDecoderForNamedImage(widget.document.filePath) ??
+                  img.findDecoderForData(bytes);
+          final info = decoder?.startDecode(bytes);
+          if (info != null && info.width > 0 && info.height > 0) {
+            _pageDimensions[1] = (
+              width: info.width.toDouble(),
+              height: info.height.toDouble(),
+            );
+          }
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() {
+          _rawTotalPages = 1;
+          _computePrintablePages();
+          _syncHeroController();
+        });
+      }
       return;
     }
 
-    final file = File(widget.document.filePath);
     if (!await file.exists()) {
       if (mounted) {
         setState(() {
@@ -135,19 +238,28 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     try {
       final total = await UniversalPdfRenderer.instance
           .getPageCount(widget.document.filePath);
+      final dimsMap = await UniversalPdfRenderer.instance
+          .getAllPageDimensions(widget.document.filePath);
       if (mounted) {
         final count = total > 0 ? total : 1;
         setState(() {
           _rawTotalPages = count;
+          _pageDimensions
+            ..clear()
+            ..addAll(dimsMap);
           _computePrintablePages();
+          _syncHeroController();
         });
         widget.onPageCountResolved?.call(count);
         await _renderCurrentSheetPages();
       }
     } catch (e) {
       if (mounted) {
+        final msg = e is Exception
+            ? e.toString().replaceFirst('Exception: ', '')
+            : 'Cannot open document';
         setState(() {
-          _renderError = 'Cannot open PDF';
+          _renderError = msg;
         });
       }
     }
@@ -160,9 +272,21 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
       return;
     }
 
-    final pagesToRender = _pagesForCurrentSheet();
-    final missing =
-        pagesToRender.where((p) => !_pageCache.containsKey(p)).toList();
+    final targetPages = <int>{..._pagesForCurrentSheet()};
+    if (widget.heroHorizontal) {
+      final totalSheets = _calculateTotalSheets();
+      if (_currentSheet < totalSheets) {
+        targetPages.addAll(_pagesForSheet(_currentSheet + 1));
+      }
+      if (_currentSheet > 1) {
+        targetPages.addAll(_pagesForSheet(_currentSheet - 1));
+      }
+    }
+
+    final missing = targetPages
+        .where(
+            (p) => !_pageCache.containsKey(p) && !_renderingPages.contains(p))
+        .toList();
 
     if (missing.isEmpty) {
       if (mounted) {
@@ -174,7 +298,10 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
       return;
     }
 
-    setState(() => _isLoading = true);
+    _renderingPages.addAll(missing);
+    if (!widget.heroHorizontal) {
+      setState(() => _isLoading = true);
+    }
 
     try {
       for (final p in missing) {
@@ -183,6 +310,7 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
           pageNumber: p,
           dpi: 150,
         );
+        _renderingPages.remove(p);
         if (bytes != null) {
           _pageCache[p] = bytes;
         }
@@ -195,6 +323,7 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
         });
       }
     } catch (e) {
+      _renderingPages.removeAll(missing);
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -206,6 +335,7 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
 
   @override
   void dispose() {
+    _heroPageController?.dispose();
     super.dispose();
   }
 
@@ -232,6 +362,51 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     return raw;
   }
 
+  EdgeInsets _resolveSheetPadding(double sheetW, double sheetH,
+      PaperDimensions paperDims, bool isLandscape) {
+    if (widget.scalingMode == ScalingMode.fillPage &&
+        widget.marginMode == MarginMode.standard) {
+      return EdgeInsets.zero;
+    }
+    final physW = isLandscape ? paperDims.heightMm : paperDims.widthMm;
+    final physH = isLandscape ? paperDims.widthMm : paperDims.heightMm;
+    final margins = PrintSettings(
+      marginMode: widget.marginMode,
+      customMarginTopMm: widget.customMarginTopMm,
+      customMarginRightMm: widget.customMarginRightMm,
+      customMarginBottomMm: widget.customMarginBottomMm,
+      customMarginLeftMm: widget.customMarginLeftMm,
+    ).resolvedMarginsMm;
+
+    return EdgeInsets.fromLTRB(
+      (sheetW * (margins.left / physW)).clamp(0.0, sheetW * 0.4),
+      (sheetH * (margins.top / physH)).clamp(0.0, sheetH * 0.4),
+      (sheetW * (margins.right / physW)).clamp(0.0, sheetW * 0.4),
+      (sheetH * (margins.bottom / physH)).clamp(0.0, sheetH * 0.4),
+    );
+  }
+
+  void _openEnlargedPreview(int initialPage) {
+    EnlargePreviewDialog.show(
+      context,
+      document: widget.document,
+      initialPage: initialPage,
+      paperSize: widget.paperSize,
+      landscape: widget.landscape,
+      orientation: widget.orientation,
+      color: widget.color,
+      scalingMode: widget.scalingMode,
+      marginMode: widget.marginMode,
+      customMarginTopMm: widget.customMarginTopMm,
+      customMarginRightMm: widget.customMarginRightMm,
+      customMarginBottomMm: widget.customMarginBottomMm,
+      customMarginLeftMm: widget.customMarginLeftMm,
+      pagesPerSheet: widget.pagesPerSheet,
+      pageSelectionMode: widget.pageSelectionMode,
+      customPageRange: widget.customPageRange,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -240,14 +415,27 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     final file = File(widget.document.filePath);
     final fileExists = file.existsSync();
 
+    if (widget.heroHorizontal) {
+      return _buildHeroHorizontalPreview(
+        context,
+        isDark: isDark,
+        totalSheets: totalSheets,
+        isImage: isImage,
+        file: file,
+        fileExists: fileExists,
+      );
+    }
+
     final paperDims = PaperDimensions.fromPaperSize(widget.paperSize);
     final maxDimension = widget.compact ? 175.0 : 250.0;
     final portraitRatio = paperDims.portraitAspectRatio;
+    final currentPagesOnSheet = _pagesForCurrentSheet();
+    final currentLandscape = _isSheetLandscape(currentPagesOnSheet);
 
     // Calculate sheetWidth and sheetHeight preserving paper aspect ratio within fixed bounds
     final double sheetWidth;
     final double sheetHeight;
-    if (widget.landscape) {
+    if (currentLandscape) {
       sheetWidth = maxDimension;
       sheetHeight = (maxDimension * portraitRatio).clamp(60.0, maxDimension);
     } else {
@@ -256,9 +444,10 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     }
 
     final paperLabel = _formatPaperBadge(widget.paperSize);
-    final currentPagesOnSheet = _pagesForCurrentSheet();
     final initialPageForDialog =
         currentPagesOnSheet.isNotEmpty ? currentPagesOnSheet.first : 1;
+    final sheetPadding = _resolveSheetPadding(
+        sheetWidth, sheetHeight, paperDims, currentLandscape);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -268,18 +457,7 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
           height: maxDimension,
           child: Center(
             child: GestureDetector(
-              onTap: () {
-                EnlargePreviewDialog.show(
-                  context,
-                  document: widget.document,
-                  initialPage: initialPageForDialog,
-                  paperSize: widget.paperSize,
-                  landscape: widget.landscape,
-                  pagesPerSheet: widget.pagesPerSheet,
-                  pageSelectionMode: widget.pageSelectionMode,
-                  customPageRange: widget.customPageRange,
-                );
-              },
+              onTap: () => _openEnlargedPreview(initialPageForDialog),
               child: Tooltip(
                 message: 'Tap to enlarge preview ($paperLabel)',
                 child: AnimatedContainer(
@@ -312,13 +490,11 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
                         // Rendered Sheet Content (Single or N-Up)
                         Positioned.fill(
                           child: Padding(
-                            padding: EdgeInsets.all(
-                              widget.scalingMode == ScalingMode.fillPage
-                                  ? 0
-                                  : 6.0,
+                            padding: sheetPadding,
+                            child: ClipRect(
+                              child: _buildSheetContent(
+                                  isImage, fileExists, file, isDark),
                             ),
-                            child: _buildSheetContent(
-                                isImage, fileExists, file, isDark),
                           ),
                         ),
 
@@ -399,18 +575,8 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
                               ),
                             ),
                             child: InkWell(
-                              onTap: () {
-                                EnlargePreviewDialog.show(
-                                  context,
-                                  document: widget.document,
-                                  initialPage: initialPageForDialog,
-                                  paperSize: widget.paperSize,
-                                  landscape: widget.landscape,
-                                  pagesPerSheet: widget.pagesPerSheet,
-                                  pageSelectionMode: widget.pageSelectionMode,
-                                  customPageRange: widget.customPageRange,
-                                );
-                              },
+                              onTap: () =>
+                                  _openEnlargedPreview(initialPageForDialog),
                               child: Icon(
                                 Icons.fullscreen,
                                 size: widget.compact ? 14 : 16,
@@ -492,9 +658,280 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     );
   }
 
+  static const ColorFilter _grayscaleFilter = ColorFilter.matrix(<double>[
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0.2126,
+    0.7152,
+    0.0722,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
+
+  Widget _buildHeroHorizontalPreview(
+    BuildContext context, {
+    required bool isDark,
+    required int totalSheets,
+    required bool isImage,
+    required File file,
+    required bool fileExists,
+  }) {
+    final paperDims = PaperDimensions.fromPaperSize(widget.paperSize);
+    final portraitRatio = paperDims.portraitAspectRatio;
+    final paperLabel = _formatPaperBadge(widget.paperSize);
+
+    return LayoutBuilder(
+      builder: (context, outerConstraints) {
+        final isTightHeight = outerConstraints.maxHeight < 220;
+        final headerVPad = isTightHeight ? 2.0 : 4.0;
+        final headerBottom = isTightHeight ? 2.0 : 8.0;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, headerVPad, 16, headerBottom),
+              child: Row(
+                children: [
+                  Text(
+                    'Pages',
+                    style: TextStyle(
+                      fontSize: isTightHeight ? 14 : 17,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (widget.pagesPerSheet != PagesPerSheet.one)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: isDark ? Colors.white12 : Colors.black87,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        '${widget.pagesPerSheet.count}-Up',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  const Spacer(),
+                  Flexible(
+                    child: Text(
+                      'Tap page to zoom',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isDark
+                            ? const Color(0xFF999999)
+                            : const Color(0xFF666666),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final safeMaxH =
+                          math.max(32.0, constraints.maxHeight - 12);
+                      final slotW = math.max(
+                        32.0,
+                        (constraints.maxWidth * 0.90) - 22,
+                      );
+
+                      return PageView.builder(
+                        controller: _heroPageController,
+                        padEnds: totalSheets <= 1,
+                        itemCount: totalSheets,
+                        onPageChanged: (index) {
+                          setState(() {
+                            _currentSheet = index + 1;
+                          });
+                          _renderCurrentSheetPages();
+                        },
+                        itemBuilder: (context, index) {
+                          final sheetNum = index + 1;
+                          final pagesOnSheet = _pagesForSheet(sheetNum);
+                          final initialPageForDialog =
+                              pagesOnSheet.isNotEmpty ? pagesOnSheet.first : 1;
+                          final sheetLandscape =
+                              _isSheetLandscape(pagesOnSheet);
+                          final sheetTargetAspect = sheetLandscape
+                              ? (1.0 / portraitRatio)
+                              : portraitRatio;
+
+                          final double cardW;
+                          final double cardH;
+                          if (slotW / safeMaxH > sheetTargetAspect) {
+                            cardH = safeMaxH;
+                            cardW = (safeMaxH * sheetTargetAspect)
+                                .clamp(24.0, slotW);
+                          } else {
+                            cardW = slotW.clamp(24.0, 900.0);
+                            cardH = (cardW / sheetTargetAspect)
+                                .clamp(24.0, safeMaxH);
+                          }
+
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              left: totalSheets > 1 ? 16 : 8,
+                              right: totalSheets > 1 ? 6 : 8,
+                              bottom: isTightHeight ? 6 : 12,
+                            ),
+                            child: Align(
+                              alignment: totalSheets > 1
+                                  ? Alignment.centerLeft
+                                  : Alignment.center,
+                              child: GestureDetector(
+                                onTap: () =>
+                                    _openEnlargedPreview(initialPageForDialog),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 220),
+                                  curve: Curves.easeInOut,
+                                  width: cardW,
+                                  height: cardH,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? const Color(0xFF4A4A4A)
+                                          : const Color(0xFFD0D0D0),
+                                      width: 1.2,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                            alpha: isDark ? 0.45 : 0.14),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(3),
+                                    child: Padding(
+                                      padding: _resolveSheetPadding(cardW,
+                                          cardH, paperDims, sheetLandscape),
+                                      child: ClipRect(
+                                        child: _buildSheetContentForSheet(
+                                          sheetNum,
+                                          isImage,
+                                          fileExists,
+                                          file,
+                                          isDark,
+                                          sheetIsLandscape: sheetLandscape,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                  // Floating bottom page counter pill
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: isTightHeight ? 8 : 24,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isTightHeight ? 12 : 18,
+                            vertical: isTightHeight ? 4 : 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF262626)
+                                    .withValues(alpha: 0.92)
+                                : const Color(0xFFEBEBEB)
+                                    .withValues(alpha: 0.94),
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(
+                              color: isDark
+                                  ? const Color(0xFF444444)
+                                  : const Color(0xFFD4D4D4),
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.14),
+                                blurRadius: 8,
+                                offset: const Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          child: Tooltip(
+                            message: paperLabel,
+                            child: Text(
+                              '$_currentSheet / $totalSheets',
+                              style: TextStyle(
+                                fontSize: isTightHeight ? 13 : 18,
+                                fontWeight: FontWeight.w500,
+                                color: isDark ? Colors.white : Colors.black,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildSheetContent(
       bool isImage, bool fileExists, File file, bool isDark) {
-    if (_isLoading) {
+    return _buildSheetContentForSheet(
+      _currentSheet,
+      isImage,
+      fileExists,
+      file,
+      isDark,
+      sheetIsLandscape: _isSheetLandscape(_pagesForCurrentSheet()),
+    );
+  }
+
+  Widget _buildSheetContentForSheet(
+    int sheetNumber,
+    bool isImage,
+    bool fileExists,
+    File file,
+    bool isDark, {
+    bool? sheetIsLandscape,
+  }) {
+    if (!widget.heroHorizontal && _isLoading) {
       return Center(
         child: SizedBox(
           width: 20,
@@ -517,17 +954,29 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
       );
     }
 
-    if (isImage && fileExists) {
-      return _wrapScalingMode(
-        Image.file(
-          file,
-          fit: _resolveBoxFit(widget.scalingMode),
+    if (!fileExists) {
+      return Center(
+        child: Icon(
+          Icons.description_outlined,
+          size: widget.compact ? 32 : 48,
+          color: Colors.black26,
         ),
-        isDark,
       );
     }
 
-    final pages = _pagesForCurrentSheet();
+    if (isImage && fileExists) {
+      return _maybeApplyGrayscale(
+        _wrapScalingMode(
+          Image.file(
+            file,
+            fit: _resolveBoxFit(widget.scalingMode),
+          ),
+          isDark,
+        ),
+      );
+    }
+
+    final pages = _pagesForSheet(sheetNumber);
     if (pages.isEmpty) {
       return Center(
         child: Icon(
@@ -542,12 +991,14 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
       final pageNum = pages.first;
       final bytes = _pageCache[pageNum];
       if (bytes != null) {
-        return _wrapScalingMode(
-          Image.memory(
-            bytes,
-            fit: _resolveBoxFit(widget.scalingMode),
+        return _maybeApplyGrayscale(
+          _wrapScalingMode(
+            Image.memory(
+              bytes,
+              fit: _resolveBoxFit(widget.scalingMode),
+            ),
+            isDark,
           ),
-          isDark,
         );
       }
       return Center(
@@ -563,62 +1014,70 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     }
 
     // N-Up Sheet Rendering (2-Up or 4-Up)
-    if (widget.pagesPerSheet == PagesPerSheet.two) {
-      return widget.landscape
-          ? Row(
-              children: [
-                Expanded(child: _buildNUpSlot(pages, 0, isDark)),
-                Container(
-                    width: 1,
-                    color: isDark ? Colors.white12 : Colors.black12,
-                    margin: const EdgeInsets.symmetric(horizontal: 2)),
-                Expanded(child: _buildNUpSlot(pages, 1, isDark)),
-              ],
-            )
-          : Column(
-              children: [
-                Expanded(child: _buildNUpSlot(pages, 0, isDark)),
-                Container(
-                    height: 1,
-                    color: isDark ? Colors.white12 : Colors.black12,
-                    margin: const EdgeInsets.symmetric(vertical: 2)),
-                Expanded(child: _buildNUpSlot(pages, 1, isDark)),
-              ],
-            );
-    }
+    final nUpLandscape = sheetIsLandscape ?? _isSheetLandscape(pages);
+    final grid = widget.pagesPerSheet == PagesPerSheet.two
+        ? (nUpLandscape
+            ? Row(
+                children: [
+                  Expanded(child: _buildNUpSlot(pages, 0, isDark)),
+                  Container(
+                      width: 1,
+                      color: isDark ? Colors.white12 : Colors.black12,
+                      margin: const EdgeInsets.symmetric(horizontal: 2)),
+                  Expanded(child: _buildNUpSlot(pages, 1, isDark)),
+                ],
+              )
+            : Column(
+                children: [
+                  Expanded(child: _buildNUpSlot(pages, 0, isDark)),
+                  Container(
+                      height: 1,
+                      color: isDark ? Colors.white12 : Colors.black12,
+                      margin: const EdgeInsets.symmetric(vertical: 2)),
+                  Expanded(child: _buildNUpSlot(pages, 1, isDark)),
+                ],
+              ))
+        : Column(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(child: _buildNUpSlot(pages, 0, isDark)),
+                    Container(
+                        width: 1,
+                        color: isDark ? Colors.white12 : Colors.black12,
+                        margin: const EdgeInsets.symmetric(horizontal: 2)),
+                    Expanded(child: _buildNUpSlot(pages, 1, isDark)),
+                  ],
+                ),
+              ),
+              Container(
+                  height: 1,
+                  color: isDark ? Colors.white12 : Colors.black12,
+                  margin: const EdgeInsets.symmetric(vertical: 2)),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(child: _buildNUpSlot(pages, 2, isDark)),
+                    Container(
+                        width: 1,
+                        color: isDark ? Colors.white12 : Colors.black12,
+                        margin: const EdgeInsets.symmetric(horizontal: 2)),
+                    Expanded(child: _buildNUpSlot(pages, 3, isDark)),
+                  ],
+                ),
+              ),
+            ],
+          );
 
-    // 4-Up (2x2 grid)
-    return Column(
-      children: [
-        Expanded(
-          child: Row(
-            children: [
-              Expanded(child: _buildNUpSlot(pages, 0, isDark)),
-              Container(
-                  width: 1,
-                  color: isDark ? Colors.white12 : Colors.black12,
-                  margin: const EdgeInsets.symmetric(horizontal: 2)),
-              Expanded(child: _buildNUpSlot(pages, 1, isDark)),
-            ],
-          ),
-        ),
-        Container(
-            height: 1,
-            color: isDark ? Colors.white12 : Colors.black12,
-            margin: const EdgeInsets.symmetric(vertical: 2)),
-        Expanded(
-          child: Row(
-            children: [
-              Expanded(child: _buildNUpSlot(pages, 2, isDark)),
-              Container(
-                  width: 1,
-                  color: isDark ? Colors.white12 : Colors.black12,
-                  margin: const EdgeInsets.symmetric(horizontal: 2)),
-              Expanded(child: _buildNUpSlot(pages, 3, isDark)),
-            ],
-          ),
-        ),
-      ],
+    return _maybeApplyGrayscale(grid);
+  }
+
+  Widget _maybeApplyGrayscale(Widget child) {
+    if (widget.color) return child;
+    return ColorFiltered(
+      colorFilter: _grayscaleFilter,
+      child: child,
     );
   }
 
@@ -628,10 +1087,10 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
       return Container(
         margin: const EdgeInsets.all(2),
         decoration: BoxDecoration(
-          color: isDark ? Colors.white.withAlpha(8) : Colors.black.withAlpha(8),
+          color: const Color(0xFFF7F7F7),
           borderRadius: BorderRadius.circular(2),
           border: Border.all(
-            color: isDark ? const Color(0xFF333333) : const Color(0xFFEEEEEE),
+            color: const Color(0xFFEAEAEA),
             style: BorderStyle.solid,
             width: 0.5,
           ),
@@ -645,10 +1104,10 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
     return Container(
       margin: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFFBFBFB),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(2),
         border: Border.all(
-          color: isDark ? const Color(0xFF444444) : const Color(0xFFDDDDDD),
+          color: const Color(0xFFDADADA),
           width: 0.8,
         ),
       ),
@@ -660,13 +1119,13 @@ class _DocumentPreviewCarouselState extends State<DocumentPreviewCarousel> {
                     bytes,
                     fit: _resolveBoxFit(widget.scalingMode),
                   )
-                : Center(
+                : const Center(
                     child: SizedBox(
                       width: 12,
                       height: 12,
                       child: CircularProgressIndicator(
                         strokeWidth: 1.5,
-                        color: isDark ? Colors.white : Colors.black,
+                        color: Colors.black54,
                       ),
                     ),
                   ),
